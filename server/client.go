@@ -23,10 +23,21 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+// subscription is one REQ's filters, kept compiled as well for matching
+// live events against (#123). The live index (liveSubs) holds it while it
+// is the client's current version of that sub id.
+type subscription struct {
+	client   *Client
+	id       string
+	filters  []nostr.Filter
+	compiled []nostr.CompiledFilter
+}
+
 // Client implements ClientInterface
 type Client struct {
 	ws            *websocket.Conn
-	subscriptions map[string][]nostr.Filter
+	subscriptions map[string]*subscription
+	subsClosed    bool              // set by dropSubscriptions; no sub is indexed after it
 	subSeq        map[string]uint64 // subID → sequence of its latest REQ; lowest = oldest
 	subCounter    uint64
 	rateLimiter   *config.RateLimiter
@@ -185,7 +196,7 @@ func ClientHandler(ws *websocket.Conn) {
 	// Create client with timeout configuration
 	client := &Client{
 		ws:            ws,
-		subscriptions: make(map[string][]nostr.Filter),
+		subscriptions: make(map[string]*subscription),
 		subSeq:        make(map[string]uint64),
 		rateLimiter:   config.NewClientRateLimiter(),
 		outgoing:      make(chan []byte, clientOutgoingBuffer),
@@ -545,7 +556,7 @@ func (c *Client) GetSubscriptions() map[string][]nostr.Filter {
 	// Return a shallow copy so callers can't mutate the map without the lock
 	cp := make(map[string][]nostr.Filter, len(c.subscriptions))
 	for k, v := range c.subscriptions {
-		cp[k] = v
+		cp[k] = v.filters
 	}
 	return cp
 }
@@ -553,7 +564,12 @@ func (c *Client) GetSubscriptions() map[string][]nostr.Filter {
 func (c *Client) SetSubscription(subID string, filters []nostr.Filter) {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
-	c.subscriptions[subID] = filters
+	if c.subsClosed {
+		return // the connection is gone; don't index a sub nothing will remove
+	}
+	sub := &subscription{client: c, id: subID, filters: filters, compiled: nostr.CompileFilters(filters)}
+	liveSubs.replace(c.subscriptions[subID], sub)
+	c.subscriptions[subID] = sub
 	// Re-issuing a REQ counts as use, so a replaced sub moves to the back
 	// of the eviction queue.
 	c.subCounter++
@@ -563,8 +579,34 @@ func (c *Client) SetSubscription(subID string, filters []nostr.Filter) {
 func (c *Client) DeleteSubscription(subID string) {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
+	if old, ok := c.subscriptions[subID]; ok {
+		liveSubs.replace(old, nil)
+	}
 	delete(c.subscriptions, subID)
 	delete(c.subSeq, subID)
+}
+
+// dropSubscriptions ends every subscription and takes them out of the live
+// index. Both teardown paths call it; it is idempotent.
+func (c *Client) dropSubscriptions() {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	c.subsClosed = true
+	for subID, sub := range c.subscriptions {
+		liveSubs.replace(sub, nil)
+		delete(c.subscriptions, subID)
+	}
+	clear(c.subSeq)
+}
+
+// sendIfCurrent sends msg only while sub is still the client's version of
+// its sub id, so a CLOSE or a replacing REQ stops the old filters at once.
+func (c *Client) sendIfCurrent(sub *subscription, msg interface{}) {
+	c.subMu.RLock()
+	defer c.subMu.RUnlock()
+	if c.subscriptions[sub.id] == sub {
+		c.SendMessage(msg)
+	}
 }
 
 // OldestSubscription returns the subscription whose latest REQ is oldest —
@@ -607,8 +649,8 @@ func (c *Client) SubscriptionCount() int {
 func (c *Client) ForEachSubscription(fn func(subID string, filters []nostr.Filter)) {
 	c.subMu.RLock()
 	defer c.subMu.RUnlock()
-	for subID, filters := range c.subscriptions {
-		fn(subID, filters)
+	for subID, sub := range c.subscriptions {
+		fn(subID, sub.filters)
 	}
 }
 
@@ -660,12 +702,7 @@ func (c *Client) CloseClient() {
 	connManager.RemoveConnection(c)
 
 	// Clear all subscriptions
-	c.subMu.Lock()
-	for subID := range c.subscriptions {
-		delete(c.subscriptions, subID)
-	}
-	clear(c.subSeq)
-	c.subMu.Unlock()
+	c.dropSubscriptions()
 
 	// Close WebSocket connection
 	if c.ws != nil {
@@ -691,6 +728,7 @@ func clientReader(client *Client) {
 		// defer is the always-run teardown path, so it's the right home
 		// for the cleanup; the call is idempotent.
 		handlers.CleanupClient(client)
+		client.dropSubscriptions()
 
 		// Clean up tracking when function exits. The exists check pairs
 		// with the same check in CloseClient — see #67. Either path may
@@ -929,33 +967,20 @@ func handleReadError(err error, client *Client) {
 // subscriptions match the event. This is the real-time delivery mechanism
 // required by NIP-01: after EOSE, new matching events are pushed to subscribers.
 func BroadcastEvent(evt nostr.Event) {
-	clientsMu.Lock()
-	snapshot := make([]*Client, 0, len(clients))
-	for _, c := range clients {
-		snapshot = append(snapshot, c)
-	}
-	clientsMu.Unlock()
-
 	// NIP-17 DM privacy (#73): a gift wrap is broadcast only to the connection
 	// AUTHed as its p-tagged recipient. Resolve "is this event protected?"
 	// once here so the normal (non-DM) hot path skips the per-client auth
 	// lookup entirely; only gift wraps pay for the per-connection check.
 	protected := config.IsDMProtectedKind(evt.Kind)
-	for _, c := range snapshot {
+	for _, sub := range liveSubs.matching(nostr.NewEventView(&evt)) {
+		c := sub.client
 		if !c.IsConnected() {
 			continue
 		}
 		if protected && !handlers.CanServeProtectedEvent(evt, handlers.GetAuthedPubkey(c)) {
 			continue
 		}
-		c.ForEachSubscription(func(subID string, filters []nostr.Filter) {
-			for _, f := range filters {
-				if f.MatchesEvent(evt) {
-					c.SendMessage([]interface{}{"EVENT", subID, evt})
-					break
-				}
-			}
-		})
+		c.sendIfCurrent(sub, []interface{}{"EVENT", sub.id, evt})
 	}
 }
 
