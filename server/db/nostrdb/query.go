@@ -68,56 +68,79 @@ func (txn *Txn) Query(filters []nostr.Filter, limit int) ([]nostr.Event, error) 
 		limit = maxQueryResults
 	}
 
-	// Build nostrdb filters from our Filter type
-	ndbFilters, err := buildNDBFilters(filters)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build ndb filters: %w", err)
+	// NIP-01 gives each filter its own limit, so each filter is its own
+	// nostrdb query, capped at its limit or `limit`, whichever is lower.
+	// One shared result array would hand the later filters whatever the
+	// earlier ones left (#124). The reply is the union: newest first, each
+	// event once.
+	// A filter that fails to convert (a malformed #q address, say) is
+	// dropped with a warning: one bad filter shouldn't sink the client's
+	// valid ones. Only an all-bad request errors.
+	var events []nostr.Event
+	var seen map[string]struct{} // only a union of several filters can repeat an event
+	if len(filters) > 1 {
+		seen = make(map[string]struct{})
 	}
-	defer func() {
-		for i := range ndbFilters {
-			C.ndb_filter_destroy(&ndbFilters[i])
+	built := 0
+	for i, f := range filters {
+		capacity := limit
+		if f.Limit != nil && *f.Limit > 0 && *f.Limit < capacity {
+			capacity = *f.Limit
 		}
-	}()
 
-	// Execute query
-	results := make([]C.struct_ndb_query_result, limit)
-	var count C.int
+		var nf C.struct_ndb_filter
+		if err := buildSingleNDBFilter(&nf, f); err != nil {
+			// buildSingleNDBFilter already destroyed the failed filter.
+			log.DBQuery().Warn("Dropping unconvertible filter from REQ",
+				"index", i, "error", err)
+			continue
+		}
+		built++
 
-	rc := C.ndb_query(
-		&txn.txn,
-		&ndbFilters[0],
-		C.int(len(ndbFilters)),
-		&results[0],
-		C.int(limit),
-		&count,
-	)
+		results := make([]C.struct_ndb_query_result, capacity)
+		var count C.int
+		rc := C.ndb_query(&txn.txn, &nf, 1, &results[0], C.int(capacity), &count)
+		C.ndb_filter_destroy(&nf)
+		if rc == 0 {
+			return nil, fmt.Errorf("ndb_query failed")
+		}
 
-	if rc == 0 {
-		return nil, fmt.Errorf("ndb_query failed")
+		if events == nil {
+			events = make([]nostr.Event, 0, int(count))
+		}
+		for j := 0; j < int(count); j++ {
+			if results[j].note == nil {
+				continue
+			}
+			evt := noteToEventDirect(results[j].note)
+			if seen != nil {
+				if _, dup := seen[evt.ID]; dup {
+					continue
+				}
+				seen[evt.ID] = struct{}{}
+			}
+			events = append(events, evt)
+		}
+	}
+
+	if built == 0 {
+		return nil, fmt.Errorf("failed to build ndb filters: no convertible filters in request")
 	}
 
 	log.DBQuery().Debug("Query executed",
 		"filter_count", len(filters),
-		"results", int(count),
+		"results", len(events),
 		"limit", limit)
-
-	// Convert results to Go events
-	events := make([]nostr.Event, 0, int(count))
-	for i := 0; i < int(count); i++ {
-		result := results[i]
-		if result.note == nil {
-			continue
-		}
-
-		evt := noteToEventDirect(result.note)
-		events = append(events, evt)
-	}
 
 	// nostrdb returns results in index order — storage order for an unfiltered
 	// query, not created_at. NIP-01 expects newest-first, so sort here; every
 	// caller (REQ fulfilment, the purge scan) then sees a consistent order.
+	// Same-second events go lowest id first, as NIP-01 orders them.
 	sort.Slice(events, func(i, j int) bool {
-		return events[i].CreatedAt > events[j].CreatedAt
+		if events[i].CreatedAt != events[j].CreatedAt {
+			return events[i].CreatedAt > events[j].CreatedAt
+		}
+		return events[i].ID < events[j].ID
 	})
 
 	return events, nil
@@ -208,35 +231,6 @@ func (db *NDB) GetAllAuthors() []string {
 
 	log.DB().Info("Fetched unique authors", "count", len(authors))
 	return authors
-}
-
-// buildNDBFilters converts a Go nostr.Filter slice to a C ndb_filter array.
-// A filter that fails to convert (e.g. a malformed #q address) is DROPPED with
-// a warning rather than failing the whole REQ — one bad filter shouldn't sink a
-// client's other, valid filters. Only an all-bad request errors.
-//
-// ndb_filter holds pointers into its own buffers, so a built filter can't be
-// value-copied to compact the slice. Instead we probe which filters convert
-// (build + destroy), then rebuild the survivors in-place into a fixed-size
-// slice whose addresses are stable for ndb_query. The extra build is cheap —
-// REQs carry a handful of filters.
-func buildNDBFilters(filters []nostr.Filter) ([]C.struct_ndb_filter, error) {
-	ndbFilters := make([]C.struct_ndb_filter, 0, len(filters))
-	for i, filter := range filters {
-		var nf C.struct_ndb_filter
-		if err := buildSingleNDBFilter(&nf, filter); err != nil {
-			// buildSingleNDBFilter already destroyed the failed filter.
-			log.DBQuery().Warn("Dropping unconvertible filter from REQ",
-				"index", i, "error", err)
-			continue
-		}
-		ndbFilters = append(ndbFilters, nf)
-	}
-
-	if len(ndbFilters) == 0 {
-		return nil, fmt.Errorf("no convertible filters in request")
-	}
-	return ndbFilters, nil
 }
 
 // buildSingleNDBFilter converts a single Go Filter to a C ndb_filter.

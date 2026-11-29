@@ -392,7 +392,7 @@ server:
 - Purpose: Default limit applied when client doesn't specify one
 - Default: 500
 - Impact: Affects initial query response size
-- This is also the most events one REQ returns in total (NIP-11 `max_limit`), search filters included
+- This is also the most events one filter returns (NIP-11 `max_limit`): a filter asking for more is clamped to it. Each filter in a REQ gets its own limit, search filters included, so one REQ returns at most `max_filters_per_req` times this
 
 **Max Filters Per REQ (`max_filters_per_req`)**
 

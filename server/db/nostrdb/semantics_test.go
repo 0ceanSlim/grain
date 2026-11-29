@@ -2,6 +2,7 @@ package nostrdb
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,67 @@ func TestTombstones(t *testing.T) {
 	}
 	newer := signEvent(t, priv, pub, 30023, "v2", [][]string{{"d", "post"}}, now-1)
 	storeAll(t, db, newer)
+}
+
+// NIP-01: every filter in a REQ gets its own limit. The second filter's
+// events are all older than the first's, so a shared result cap would
+// return none of them (#124). An event both filters match comes back once.
+func TestQuery_EachFilterGetsItsOwnLimit(t *testing.T) {
+	db := openTempDB(t)
+	privA, pubA := newTestKey(t)
+	privB, pubB := newTestKey(t)
+	now := time.Now().Unix()
+
+	for i := 0; i < 5; i++ {
+		storeAll(t, db, signEvent(t, privB, pubB, 1, fmt.Sprintf("old %d", i), nil, now-1000-int64(i)))
+	}
+	for i := 0; i < 10; i++ {
+		storeAll(t, db, signEvent(t, privA, pubA, 1, fmt.Sprintf("new %d", i), nil, now-int64(i)))
+	}
+
+	five, two := 5, 2
+	got, err := db.Query([]nostr.Filter{
+		{Kinds: []int{1}, Limit: &five},
+		{Authors: []string{pubB}, Limit: &two},
+	}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fromA, fromB int
+	for i, e := range got {
+		if i > 0 && e.CreatedAt > got[i-1].CreatedAt {
+			t.Fatalf("not newest first at %d", i)
+		}
+		if e.PubKey == pubA {
+			fromA++
+		} else {
+			fromB++
+		}
+	}
+	if fromA != 5 || fromB != 2 {
+		t.Fatalf("got %d from the first filter and %d from the second, want 5 and 2", fromA, fromB)
+	}
+
+	// Overlapping filters: the newest kind 1 events also match authors:[A].
+	got, err = db.Query([]nostr.Filter{
+		{Kinds: []int{1}, Limit: &five},
+		{Authors: []string{pubA}, Limit: &five},
+	}, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("overlapping filters returned %d events, want 5 distinct", len(got))
+	}
+
+	// The limit argument caps a filter with no limit of its own, or a larger one.
+	got, err = db.Query([]nostr.Filter{{Kinds: []int{1}}, {Authors: []string{pubB}}}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("two filters capped at 3 each returned %d events, want 6", len(got))
+	}
 }
 
 // An older version of a stored replaceable event is a duplicate, not a

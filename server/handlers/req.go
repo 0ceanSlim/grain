@@ -144,8 +144,10 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 
 	// Split filters into search vs. non-search. NIP-50 search filters
 	// hit nostrdb's fulltext index via TextSearch; the rest go through
-	// the standard Query path. Concatenate results — NIP-01 multi-
-	// filter REQs are already a union with no dedupe contract.
+	// the standard Query path. effectiveLimit is NIP-11's max_limit, a
+	// clamp on each filter's limit (#124): every filter gets its own top
+	// N, so a REQ returns at most max_filters_per_req times it. The reply
+	// is the union, each event once.
 	var nonSearch []nostr.Filter
 	var searchFilters []nostr.Filter
 	for _, f := range filters {
@@ -168,14 +170,12 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 		}
 		queriedEvents = append(queriedEvents, evts...)
 	}
-	// The limit is for the whole reply, as max_limit advertises: each
-	// search gets what the earlier queries left of it.
+	seen := make(map[string]struct{}, len(queriedEvents))
+	for _, e := range queriedEvents {
+		seen[e.ID] = struct{}{}
+	}
 	for _, sf := range searchFilters {
-		remaining := effectiveLimit - len(queriedEvents)
-		if remaining <= 0 {
-			break
-		}
-		evts, err := pagedTextSearch(db, sf, remaining)
+		evts, err := pagedTextSearch(db, sf, effectiveLimit)
 		if err != nil {
 			log.Req().Error("Error executing search",
 				"sub_id", subID,
@@ -183,7 +183,13 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 			response.SendClosed(client, subID, "error: could not run search")
 			return
 		}
-		queriedEvents = append(queriedEvents, evts...)
+		for _, e := range evts {
+			if _, dup := seen[e.ID]; dup {
+				continue
+			}
+			seen[e.ID] = struct{}{}
+			queriedEvents = append(queriedEvents, e)
+		}
 	}
 
 	// Send historical events to client. Use SendMessageBlocking so the
@@ -306,8 +312,8 @@ func areFiltersIdentical(filters1, filters2 []nostr.Filter) bool {
 }
 
 // pagedTextSearch runs the NIP-50 search on `f` and pages through the
-// nostrdb 128-result-per-call cap until either the effective REQ limit
-// is filled, the search is exhausted, or the filter's Since bound is
+// nostrdb 128-result-per-call cap until either the filter's limit (at most
+// effectiveLimit) is filled, the search is exhausted, or the filter's Since bound is
 // crossed. Same Until-cursor pattern as CountFiltered and the
 // expiration bootstrap; same same-second-tie undercount caveat.
 func pagedTextSearch(db *nostrdb.NDB, f nostr.Filter, effectiveLimit int) ([]nostr.Event, error) {
