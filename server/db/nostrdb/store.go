@@ -158,7 +158,9 @@ func (db *NDB) storeReplaceable(ctx context.Context, evt nostr.Event, jsonStr st
 			log.DBStore().Info("Rejecting replaceable event - newer version exists",
 				"event_id", evt.ID, "existing_id", old.ID, "kind", evt.Kind)
 			release()
-			return nil, fmt.Errorf("blocked: a newer replaceable event of kind %d already exists for this pubkey", evt.Kind)
+			// duplicate:, not blocked: nothing is wrong with the event, the
+			// relay already holds a newer version (#125).
+			return nil, fmt.Errorf("duplicate: a newer version of this kind %d event is stored", evt.Kind)
 		}
 		// New event wins — physically remove the superseded version so
 		// queries with limits, until-cursors, or history walks don't see
@@ -199,7 +201,7 @@ func (db *NDB) storeAddressable(ctx context.Context, evt nostr.Event, jsonStr st
 				"event_id", evt.ID, "existing_id", old.ID,
 				"kind", evt.Kind, "d_tag", dTag)
 			release()
-			return nil, fmt.Errorf("blocked: a newer addressable event of kind %d with d-tag %q already exists for this pubkey", evt.Kind, dTag)
+			return nil, fmt.Errorf("duplicate: a newer version of this kind %d event with d-tag %q is stored", evt.Kind, dTag)
 		}
 		// Physically remove the superseded addressable version — see the
 		// comment in storeReplaceable for the ordering rationale.

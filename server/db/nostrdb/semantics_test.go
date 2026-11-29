@@ -144,3 +144,18 @@ func TestTombstones(t *testing.T) {
 	newer := signEvent(t, priv, pub, 30023, "v2", [][]string{{"d", "post"}}, now-1)
 	storeAll(t, db, newer)
 }
+
+// An older version of a stored replaceable event is a duplicate, not a
+// policy refusal (#125).
+func TestSupersededReplaceableIsDuplicate(t *testing.T) {
+	db := openTempDB(t)
+	ctx := context.Background()
+	priv, pub := newTestKey(t)
+	now := time.Now().Unix()
+
+	storeAll(t, db, signEvent(t, priv, pub, 0, `{"name":"new"}`, nil, now-5))
+	older := signEvent(t, priv, pub, 0, `{"name":"old"}`, nil, now-10)
+	if err := db.StoreEvent(ctx, older); err == nil || !strings.HasPrefix(err.Error(), "duplicate:") {
+		t.Fatalf("older kind 0: err = %v, want duplicate:", err)
+	}
+}

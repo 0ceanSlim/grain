@@ -224,8 +224,8 @@ func TestAddressable_EmptyD(t *testing.T) {
 	waitForIngest(t, db, bare.ID, false)
 
 	older := signEvent(t, priv, pub, 30789, "older", nil, now-40)
-	if err := db.StoreEvent(ctx, older); err == nil || !strings.HasPrefix(err.Error(), "blocked: ") {
-		t.Fatalf("older version at the empty address: err = %v, want blocked:", err)
+	if err := db.StoreEvent(ctx, older); err == nil || !strings.HasPrefix(err.Error(), "duplicate: ") {
+		t.Fatalf("older version at the empty address: err = %v, want duplicate:", err)
 	}
 
 	// A distinct d value is a different address.

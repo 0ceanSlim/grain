@@ -109,6 +109,10 @@ func (db *NDB) QueueDeletion(ctx context.Context, evt nostr.Event) (*PendingWrit
 // deletion request stays stored, so it works as a tombstone: one naming
 // the event's id in an e tag, or, when addr is set, the event's address in
 // an a tag, covers the event if it is no older than the event.
+//
+// The refusal says blocked:, not duplicate:. The relay may never hold the
+// event, and a NIP-09 deletion is a standing request from its author, so
+// this is a policy refusal (#125).
 func (db *NDB) refuseIfDeleted(evt nostr.Event, addr string) error {
 	limit := 1
 	since := time.Unix(evt.CreatedAt, 0)
