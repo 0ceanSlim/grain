@@ -1,0 +1,102 @@
+name: Unit tests
+
+# The Go package tests (client, server, config), run under the race
+# detector. The integration job only runs the tests/ tree against a relay
+# in Docker, so without this the package tests never ran in CI. Called by
+# ci.yml on every push and PR, and by release.yml before it builds.
+
+on:
+  workflow_call:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Install nostrdb build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool
+
+      - name: Build nostrdb C library
+        run: |
+          cd server/db/nostrdb
+          bash build.sh
+
+      # main.go embeds docs/openapi/swagger.json. Generating the real spec
+      # here, with the same pinned swag as release.yml, also catches a
+      # broken annotation before release day.
+      - name: Generate OpenAPI spec
+        run: |
+          set -euo pipefail
+          go install github.com/swaggo/swag/cmd/swag@v1.16.4
+          mkdir -p docs/openapi
+          printf '%s' '{"swagger":"2.0","info":{"title":"grain","version":"dev"},"paths":{}}' > docs/openapi/swagger.json
+          "$(go env GOPATH)/bin/swag" init --parseDependency --parseInternal -g main.go -o docs/openapi -ot json
+
+      - name: gofmt
+        run: |
+          files=$(gofmt -s -l $(git ls-files '*.go' | grep -v '^server/db/nostrdb/c/'))
+          if [ -n "$files" ]; then
+            echo "::error::these files need gofmt -s:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet . ./client/... ./server/... ./config/...
+
+      - name: Build
+        run: go build -o /tmp/grain .
+
+      - name: Tests (race detector)
+        run: go test -race -count=1 -coverprofile=coverage.out ./client/... ./server/... ./config/...
+
+      - name: Coverage summary
+        if: always() && hashFiles('coverage.out') != ''
+        run: |
+          {
+            echo "### Unit test coverage"
+            echo
+            echo "| Package | Coverage |"
+            echo "|---|---|"
+            # Profile lines: file:start,end statements count. A block can be
+            # listed more than once (go tool cover merges them), so count
+            # each once, covered if any listing ran it.
+            tail -n +2 coverage.out | awk '
+              { n[$1] = $2; if ($3 > 0) ran[$1] = 1 }
+              END {
+                for (b in n) {
+                  split(b, a, ":"); pkg = a[1]; sub("/[^/]*$", "", pkg); sub("^github.com/0ceanslim/grain/?", "", pkg)
+                  if (pkg == "") pkg = "(root)"
+                  total[pkg] += n[b]; all += n[b]
+                  if (b in ran) { hit[pkg] += n[b]; allhit += n[b] }
+                }
+                for (p in total) printf "| %s | %.1f%% |\n", p, 100 * hit[p] / total[p] | "sort"
+                close("sort")
+                printf "| **total** | **%.1f%%** |\n", 100 * allhit / all
+              }'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage profile
+        if: always() && hashFiles('coverage.out') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14

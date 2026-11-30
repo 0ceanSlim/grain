@@ -171,6 +171,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  unit:
+    needs: compute
+    uses: ./.github/workflows/unit.yml
+
   assets:
     name: Bundle frontend assets
     needs: compute
@@ -261,7 +265,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.name }}
-    needs: [compute, test, assets]
+    needs: [compute, test, unit, assets]
     strategy:
       fail-fast: false
       matrix:
