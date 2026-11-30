@@ -50,7 +50,7 @@ func (db *NDB) QueueDeletion(ctx context.Context, evt nostr.Event) (*PendingWrit
 
 	// Check the kind-5 itself before deleting anything it targets, so a
 	// deletion nostrdb would refuse to record doesn't delete either.
-	jsonStr, err := encodeForIngest(evt)
+	jsonStr, err := db.encodeForIngest(evt)
 	if err != nil {
 		return nil, err
 	}

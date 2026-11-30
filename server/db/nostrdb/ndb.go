@@ -35,13 +35,23 @@ type NDB struct {
 
 	// Writes queued but not yet committed; see commit.go.
 	commits commitTracker
+
+	// verifySigs is whether encodeForIngest checks signatures: true unless
+	// the database was opened with FlagSkipNoteVerify.
+	verifySigs bool
 }
 
 // NDB open flags. These map 1:1 onto nostrdb.h NDB_FLAG_* bits.
 const (
-	// FlagSkipNoteVerify makes the ingester skip signature verification.
-	// Safe for imports from a trusted source (e.g. a previous grain/mongo
-	// export) where events were already validated at original ingest time.
+	// FlagSkipNoteVerify skips signature verification. Safe for imports
+	// from a trusted source (e.g. a previous grain/mongo export) where
+	// events were already validated at original ingest time. Event ids
+	// are still checked against their content.
+	//
+	// nostrdb's ingester always runs with this bit set: encodeForIngest
+	// verifies each event, on the exact JSON the ingester will parse,
+	// before it is queued, so checking it again there would only double
+	// the cost of the most expensive step in ingest.
 	FlagSkipNoteVerify = 1 << 1
 
 	// relayFlags turn off the parts of nostrdb that serve a client cache
@@ -96,7 +106,7 @@ func OpenWithOptions(dbDir string, o Options) (*NDB, error) {
 	if o.IngestThreads > 0 {
 		C.ndb_config_set_ingest_threads(&cfg, C.int(o.IngestThreads))
 	}
-	C.ndb_config_set_flags(&cfg, C.int(o.Flags|relayFlags))
+	C.ndb_config_set_flags(&cfg, C.int(o.Flags|relayFlags|FlagSkipNoteVerify))
 
 	kinds := o.FulltextKinds
 	if kinds == nil {
@@ -144,7 +154,7 @@ func OpenWithOptions(dbDir string, o Options) (*NDB, error) {
 		"ingest_threads", o.IngestThreads,
 		"fulltext_kinds", kinds)
 
-	db := &NDB{ndb: ndb, expiration: newExpirationTracker()}
+	db := &NDB{ndb: ndb, expiration: newExpirationTracker(), verifySigs: o.Flags&FlagSkipNoteVerify == 0}
 	db.startCommitTracker()
 	return db, nil
 }

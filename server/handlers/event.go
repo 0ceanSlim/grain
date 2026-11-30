@@ -119,10 +119,12 @@ func HandleEvent(client nostr.ClientInterface, message []interface{}) {
 		return
 	}
 
-	// Signature check
-	if !validation.CheckSignature(evt) {
-		log.Event().Error("Signature verification failed", "event_id", evt.ID)
-		response.SendOK(client, evt.ID, false, "invalid: signature verification failed")
+	// The id must be the hash of the content before the event is looked
+	// up or stored. The signature is checked once, in C, when the event is
+	// queued (see nostrdb's encodeForIngest), so a duplicate costs no
+	// signature check at all.
+	if !validation.CheckEventID(evt) {
+		response.SendOK(client, evt.ID, false, "invalid: event id does not match its content")
 		return
 	}
 

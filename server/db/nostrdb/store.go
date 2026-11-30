@@ -38,6 +38,15 @@ func (db *NDB) QueueEvent(ctx context.Context, evt nostr.Event) (*PendingWrite, 
 		"category", category,
 		"pubkey", evt.PubKey)
 
+	// Encode and check first. This is the event's signature check, and an
+	// event that isn't stored is still handed to live subscribers. It also
+	// comes before the supersede deletes below: if nostrdb then refused
+	// the new version, the author would be left with neither.
+	jsonStr, err := db.encodeForIngest(evt)
+	if err != nil {
+		return nil, err
+	}
+
 	switch {
 	case evt.Kind == 2:
 		// Deprecated event kind
@@ -49,13 +58,6 @@ func (db *NDB) QueueEvent(ctx context.Context, evt nostr.Event) (*PendingWrite, 
 		log.DBStore().Info("Ephemeral event received and ignored",
 			"event_id", evt.ID, "kind", evt.Kind)
 		return nil, nil
-	}
-
-	// Encode and check before the supersede deletes below: if nostrdb then
-	// refused the new version, the author would be left with neither.
-	jsonStr, err := encodeForIngest(evt)
-	if err != nil {
-		return nil, err
 	}
 
 	switch {

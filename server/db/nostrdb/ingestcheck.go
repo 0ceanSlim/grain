@@ -2,47 +2,78 @@ package nostrdb
 
 /*
 #include "nostrdb.h"
+#include "secp256k1.h"
 #include <stdlib.h>
+
+static void *grain_secp_new(void) {
+	return secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+}
 */
 import "C"
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"sync"
 	"unsafe"
 
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
 
+// errBadSignature is checkIngestable's answer for a note whose id is right
+// but whose signature doesn't verify.
+var errBadSignature = errors.New("signature verification failed")
+
+// secp is the libsecp256k1 context for signature checks. Verifying only
+// reads it, so every goroutine shares one.
+var (
+	secpOnce sync.Once
+	secp     unsafe.Pointer
+)
+
+func secpContext() unsafe.Pointer {
+	secpOnce.Do(func() { secp = C.grain_secp_new() })
+	return secp
+}
+
 // encodeForIngest serializes evt for ndb_process_event and checks,
-// synchronously, that nostrdb's async ingester will take it. The ingester
-// parses the JSON and re-derives the id before its signature check (which
-// grain has already done), and drops a note that fails either step without
-// telling anyone — after grain has acked OK. Running the same two steps
-// here turns that silent loss into an OK false and an ERROR line.
+// synchronously, that nostrdb will take it: it runs nostrdb's own parser
+// and id derivation over the exact JSON the ingester will get, and checks
+// the signature with libsecp256k1. This is the relay's one signature check
+// for stored and ephemeral events, so nostrdb's ingester is opened with its
+// own check off (see OpenWithOptions); a database opened with
+// FlagSkipNoteVerify, for a trusted import, skips the signature here too.
 //
 // Callers run this before anything destructive (supersede deletes, NIP-09
 // deletes), so a replacement nostrdb would refuse never costs the author
 // the version it was meant to replace.
-func encodeForIngest(evt nostr.Event) (string, error) {
+func (db *NDB) encodeForIngest(evt nostr.Event) (string, error) {
 	js := eventToJSON(evt)
-	if err := checkIngestable(js); err != nil {
-		log.DBStore().Error("nostrdb would drop event; refusing it",
-			"event_id", evt.ID,
-			"kind", evt.Kind,
-			"pubkey", evt.PubKey,
-			"size_bytes", len(js),
-			"reason", err,
-			"event", evt.ForLog(16<<10))
-		return "", fmt.Errorf("nostrdb cannot store event: %w", err)
+	err := checkIngestable(js, db.verifySigs)
+	if err == nil {
+		return js, nil
 	}
-	return js, nil
+	if errors.Is(err, errBadSignature) {
+		log.DBStore().Info("Event rejected: bad signature",
+			"event_id", evt.ID, "kind", evt.Kind, "pubkey", evt.PubKey)
+		return "", fmt.Errorf("invalid: %w", err)
+	}
+	log.DBStore().Error("nostrdb would drop event; refusing it",
+		"event_id", evt.ID,
+		"kind", evt.Kind,
+		"pubkey", evt.PubKey,
+		"size_bytes", len(js),
+		"reason", err,
+		"event", evt.ForLog(16<<10))
+	return "", fmt.Errorf("nostrdb cannot store event: %w", err)
 }
 
 // checkIngestable runs nostrdb's own parser and id derivation over a note's
-// JSON. A NUL byte ends the parse early in C, so content holding one fails
-// here too, which is right: nostrdb cannot store it.
-func checkIngestable(js string) error {
+// JSON, and with verify, checks its signature. A NUL byte ends the parse
+// early in C, so content holding one fails here too, which is right:
+// nostrdb cannot store it.
+func checkIngestable(js string, verify bool) error {
 	n := len(js)
 
 	// Same note buffer sizing as ndb_ingester_process_event.
@@ -75,6 +106,11 @@ func checkIngestable(js string) error {
 	}
 	if !bytes.Equal(id[:], C.GoBytes(unsafe.Pointer(C.ndb_note_id(note)), 32)) {
 		return fmt.Errorf("event id does not match its content as nostrdb reads it")
+	}
+	// ndb_note_verify derives the id again before the signature check;
+	// next to the signature that costs little.
+	if verify && C.ndb_note_verify(secpContext(), (*C.uchar)(scratch), C.size_t(scratchSize), note) == 0 {
+		return errBadSignature
 	}
 	return nil
 }

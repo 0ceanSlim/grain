@@ -221,3 +221,48 @@ func TestSupersededReplaceableIsDuplicate(t *testing.T) {
 		t.Fatalf("older kind 0: err = %v, want duplicate:", err)
 	}
 }
+
+// The signature is checked once, in C, before an event is queued. A bad
+// one is refused with invalid:, ephemeral events included, since those
+// still go to live subscribers. A database opened for a trusted import
+// skips the check.
+func TestBadSignatureRefused(t *testing.T) {
+	db := openTempDB(t)
+	ctx := context.Background()
+	priv, pub := newTestKey(t)
+	now := time.Now().Unix()
+
+	forge := func(kind int) nostr.Event {
+		evt := signEvent(t, priv, pub, kind, "forged", nil, now)
+		b := []byte(evt.Sig)
+		if b[0] == '0' {
+			b[0] = '1'
+		} else {
+			b[0] = '0'
+		}
+		evt.Sig = string(b)
+		return evt
+	}
+	for _, kind := range []int{1, 0, 30023, 20001, 5} {
+		evt := forge(kind)
+		var err error
+		if kind == 5 {
+			_, err = db.QueueDeletion(ctx, evt)
+		} else {
+			_, err = db.QueueEvent(ctx, evt)
+		}
+		if err == nil || err.Error() != "invalid: signature verification failed" {
+			t.Errorf("kind %d with a bad signature: err = %v", kind, err)
+		}
+	}
+	storeAll(t, db, signEvent(t, priv, pub, 1, "genuine", nil, now))
+
+	trusted, err := OpenWithFlags(t.TempDir(), 32, 1, FlagSkipNoteVerify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(trusted.Close)
+	if err := trusted.StoreEvent(ctx, forge(1)); err != nil {
+		t.Fatalf("trusted import refused an unverified signature: %v", err)
+	}
+}
