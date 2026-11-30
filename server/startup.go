@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -416,6 +417,7 @@ func setupHTTPServer(cfg *cfgType.ServerConfig) *http.Server {
 		ReadTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
 		WriteTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,
 		IdleTimeout:  time.Duration(cfg.Server.IdleTimeout) * time.Second,
+		ConnContext:  withCorkConn,
 	}
 
 	go func() {
@@ -430,7 +432,18 @@ func setupHTTPServer(cfg *cfgType.ServerConfig) *http.Server {
 			"write_timeout", cfg.Server.WriteTimeout,
 			"idle_timeout", cfg.Server.IdleTimeout)
 
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		// ListenAndServe, with each connection wrapped so its websocket
+		// write loop can batch frames (see corkConn).
+		addr := server.Addr
+		if addr == "" {
+			addr = ":http"
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Startup().Error("HTTP server error", "error", err)
+			return
+		}
+		if err := server.Serve(corkListener{ln}); err != nil && err != http.ErrServerClosed {
 			log.Startup().Error("HTTP server error", "error", err)
 		}
 	}()

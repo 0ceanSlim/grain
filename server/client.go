@@ -52,6 +52,10 @@ type Client struct {
 	// while still detecting truly stuck peers in bounded time.
 	outgoing chan []byte
 
+	// cork batches the write loop's frames into one syscall; nil when the
+	// connection didn't come through a corkListener.
+	cork *corkConn
+
 	// Timeout configuration
 	readTimeout  time.Duration // Per-message read timeout
 	writeTimeout time.Duration // Per-message write timeout
@@ -200,6 +204,7 @@ func ClientHandler(ws *websocket.Conn) {
 		subSeq:        make(map[string]uint64),
 		rateLimiter:   config.NewClientRateLimiter(),
 		outgoing:      make(chan []byte, clientOutgoingBuffer),
+		cork:          corkFrom(ws.Request().Context()),
 
 		// Configure timeouts from config
 		readTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
@@ -430,18 +435,74 @@ func (c *Client) writeLoop() {
 			if !ok {
 				return
 			}
-			if err := c.writeOne(jsonMsg); err != nil {
-				// writeOne already logged + marked disconnected; trigger
+			sent, err := c.writeBatch(jsonMsg)
+			if err != nil {
+				// The write already logged + marked disconnected; trigger
 				// full close and exit.
 				go c.CloseClient()
 				return
 			}
 			// Update stats only on successful delivery.
 			c.updateActivity()
-			atomic.AddInt64(&c.messagesSent, 1)
-			atomic.AddInt64(&totalMessagesSent, 1)
+			atomic.AddInt64(&c.messagesSent, int64(sent))
+			atomic.AddInt64(&totalMessagesSent, int64(sent))
 		}
 	}
+}
+
+// writeBatchMax bounds how many queued messages share one flush, so a
+// steady stream still reaches the socket in good time.
+const writeBatchMax = 256
+
+// writeBatch writes first and whatever else is already queued, up to
+// writeBatchMax, then flushes them in one syscall when the connection is
+// corkable (see corkConn). It returns how many messages it wrote.
+func (c *Client) writeBatch(first []byte) (int, error) {
+	if c.cork == nil {
+		return 1, c.writeOne(first)
+	}
+	c.cork.Cork()
+	sent := 0
+	err := c.writeOne(first)
+	if err == nil {
+		sent = 1
+	}
+drain:
+	for err == nil && sent < writeBatchMax {
+		select {
+		case msg, ok := <-c.outgoing:
+			if !ok {
+				break drain
+			}
+			if err = c.writeOne(msg); err == nil {
+				sent++
+			}
+		default:
+			break drain
+		}
+	}
+	if ferr := c.uncork(); err == nil {
+		err = ferr
+	}
+	return sent, err
+}
+
+// uncork flushes the corked frames under the write deadline.
+func (c *Client) uncork() error {
+	if c.writeTimeout > 0 {
+		c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+		defer c.ws.SetWriteDeadline(time.Time{})
+	}
+	if err := c.cork.Uncork(); err != nil {
+		c.markDisconnected()
+		if !isConnectionClosed(err) {
+			log.RelayClient().Warn("Failed to send message",
+				"error", err,
+				"client_id", c.id)
+		}
+		return err
+	}
+	return nil
 }
 
 // writeOne does the synchronous wire write for a single already-marshalled
