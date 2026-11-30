@@ -53,11 +53,38 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	nostrdb.SetGlobalDB(db)
+	OnEventStored = func(evt nostr.Event) {
+		hookMu.Lock()
+		h := storedHook
+		hookMu.Unlock()
+		if h != nil {
+			h(evt)
+		}
+	}
 
 	code := m.Run()
 	db.Close()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// OnEventStored is set once, in TestMain: finishEvent reads it from its
+// own goroutine, so a test swaps storedHook under hookMu instead.
+var (
+	hookMu     sync.Mutex
+	storedHook func(nostr.Event)
+)
+
+// onStored routes stored and ephemeral events to fn until the test ends.
+func onStored(t *testing.T, fn func(nostr.Event)) {
+	hookMu.Lock()
+	storedHook = fn
+	hookMu.Unlock()
+	t.Cleanup(func() {
+		hookMu.Lock()
+		storedHook = nil
+		hookMu.Unlock()
+	})
 }
 
 // recClient is a ClientInterface that keeps every message sent to it.

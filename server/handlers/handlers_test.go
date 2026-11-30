@@ -3,7 +3,6 @@ package handlers
 import (
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -107,23 +106,32 @@ func TestEventMalformed(t *testing.T) {
 
 // Ephemeral events are acked and handed to live subscribers, but not stored.
 func TestEphemeralNotStored(t *testing.T) {
-	var mu sync.Mutex
-	var broadcast []string
-	OnEventStored = func(evt nostr.Event) { mu.Lock(); broadcast = append(broadcast, evt.ID); mu.Unlock() }
-	t.Cleanup(func() { OnEventStored = nil })
-
 	c := newRecClient()
 	k := newKey(t)
 	evt := k.sign(t, 20001, "ephemeral", nil, time.Now().Unix())
+
+	// The broadcast runs after the OK is sent, so wait for it. A late
+	// broadcast from an earlier test's event is ignored.
+	broadcast := make(chan struct{}, 8)
+	onStored(t, func(e nostr.Event) {
+		if e.ID == evt.ID {
+			broadcast <- struct{}{}
+		}
+	})
+
 	send(t, c, eventMsg(t, evt))
 	if ok, reason := c.ok(t, evt.ID); !ok {
 		t.Fatalf("ephemeral refused: %s", reason)
 	}
-	mu.Lock()
-	n := len(broadcast)
-	mu.Unlock()
-	if n != 1 {
-		t.Fatalf("ephemeral broadcast %d times, want 1", n)
+	select {
+	case <-broadcast:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ephemeral event was not handed to live subscribers")
+	}
+	select {
+	case <-broadcast:
+		t.Fatal("ephemeral event broadcast twice")
+	case <-time.After(50 * time.Millisecond):
 	}
 	from := c.count()
 	send(t, c, `["REQ","eph",{"ids":["`+evt.ID+`"]}]`)
