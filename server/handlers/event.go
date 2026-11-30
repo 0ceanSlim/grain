@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,37 +30,33 @@ var OnEventStored func(evt nostr.Event)
 // is already stored locally and backup forwarding is best-effort.
 var backupRelaySem = make(chan struct{}, 32)
 
-// HandleEvent processes an "EVENT" message
-func HandleEvent(client nostr.ClientInterface, message []interface{}) {
+// HandleEvent processes an "EVENT" message, given as its undecoded
+// elements: ["EVENT", <event>].
+func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	if len(message) != 2 {
 		log.Event().Error("Invalid EVENT message format")
 		response.SendNotice(client, "Invalid EVENT message format")
 		return
 	}
 
-	eventData, ok := message[1].(map[string]interface{})
-	if !ok {
+	eventBytes := bytes.TrimSpace(message[1])
+	if len(eventBytes) == 0 || eventBytes[0] != '{' {
 		log.Event().Error("Invalid event data format")
 		response.SendNotice(client, "Invalid event data format")
 		return
 	}
 
-	eventBytes, err := json.Marshal(eventData)
-	if err != nil {
-		log.Event().Error("Error marshaling event data", "error", err)
-		response.SendNotice(client, "Error marshaling event data")
-		return
-	}
-
 	var evt nostr.Event
-	err = json.Unmarshal(eventBytes, &evt)
-	if err != nil {
+	if err := json.Unmarshal(eventBytes, &evt); err != nil {
 		// A field that doesn't fit its type, such as a created_at past
 		// int64, still gets an OK when the event names its id, so the
 		// client isn't left waiting.
 		log.Event().Info("Error unmarshaling event data", "error", err)
-		if id, ok := eventData["id"].(string); ok && id != "" {
-			response.SendOK(client, id, false, "invalid: malformed event")
+		var named struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(eventBytes, &named) == nil && named.ID != "" {
+			response.SendOK(client, named.ID, false, "invalid: malformed event")
 			return
 		}
 		response.SendNotice(client, "Error unmarshaling event data")
@@ -225,7 +222,6 @@ func HandleEvent(client nostr.ClientInterface, message []interface{}) {
 				"kind", evt.Kind,
 				"reason", msg)
 			response.SendOK(client, evt.ID, false, msg)
-			response.SendNotice(client, fmt.Sprintf("event %s was rejected: %s", evt.ID, msg))
 			return
 		}
 		log.Event().Error("Failed to store event",

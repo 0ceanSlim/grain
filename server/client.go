@@ -913,8 +913,11 @@ func clientReader(client *Client) {
 			continue
 		}
 
-		var message []interface{}
-		err = json.Unmarshal([]byte(fullMessage), &message)
+		// Split the message into its elements without decoding them, so
+		// an EVENT, the message a relay gets most, is decoded once,
+		// straight into an Event.
+		var parts []json.RawMessage
+		err = json.Unmarshal([]byte(fullMessage), &parts)
 		if err != nil {
 			log.RelayClient().Error("JSON parse error",
 				"error", err,
@@ -923,18 +926,31 @@ func clientReader(client *Client) {
 			continue
 		}
 
-		if len(message) == 0 {
+		if len(parts) == 0 {
 			log.RelayClient().Warn("Empty message received",
 				"client_id", client.id)
 			continue
 		}
 
-		messageType, ok := message[0].(string)
-		if !ok {
+		var messageType string
+		if err := json.Unmarshal(parts[0], &messageType); err != nil {
 			log.RelayClient().Warn("Invalid message type",
 				"client_id", client.id,
-				"message_type", fmt.Sprintf("%T", message[0]))
+				"message_type", string(parts[0][:min(len(parts[0]), 32)]))
 			continue
+		}
+
+		if messageType == "EVENT" {
+			log.RelayClient().Debug("Processing EVENT message",
+				"client_id", client.id,
+				"message_parts", len(parts))
+			handlers.HandleEvent(client, parts)
+			continue
+		}
+
+		var message []interface{}
+		if err := json.Unmarshal([]byte(fullMessage), &message); err != nil {
+			continue // can't fail: it parsed as an array above
 		}
 
 		// Process message based on type
@@ -959,11 +975,6 @@ func clientReader(client *Client) {
 			log.RelayClient().Debug("Processing AUTH message",
 				"client_id", client.id)
 			handlers.HandleAuth(client, message)
-		case "EVENT":
-			log.RelayClient().Debug("Processing EVENT message",
-				"client_id", client.id,
-				"message_parts", len(message))
-			handlers.HandleEvent(client, message)
 		case "COUNT":
 			log.RelayClient().Debug("Processing COUNT message",
 				"client_id", client.id,
