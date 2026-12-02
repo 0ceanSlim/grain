@@ -7,6 +7,10 @@ name: Release
 # Inputs:
 #   bump       patch (default) | minor | major — which component of the
 #              latest full-release tag to bump.
+#   version    optional exact version (vX.Y.Z), used instead of bump. For a
+#              small fix release that isn't a whole patch step, like
+#              v0.8.41 after v0.8.4. Must be newer than the latest full
+#              release.
 #   prerelease true (default) | false — when true the computed version is
 #              suffixed with the next free -rcN and the release is marked
 #              as a prerelease. When false the bare version is used and a
@@ -27,6 +31,11 @@ on:
           - patch
           - minor
           - major
+      version:
+        description: Exact version (vX.Y.Z) instead of bump; leave empty to bump
+        type: string
+        required: false
+        default: ''
       prerelease:
         description: Mark as release candidate (-rcN) instead of full release
         type: boolean
@@ -62,6 +71,7 @@ jobs:
         shell: bash
         env:
           BUMP: ${{ inputs.bump }}
+          VERSION_IN: ${{ inputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
@@ -86,6 +96,22 @@ jobs:
           esac
 
           NEW_BASE="v${MAJOR}.${MINOR}.${PATCH}"
+
+          # An exact version replaces the bump. It has to be vX.Y.Z and
+          # newer than the latest full release.
+          if [ -n "${VERSION_IN}" ]; then
+            V="v${VERSION_IN#v}"
+            if ! [[ "${V}" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+              echo "version must be vX.Y.Z, got ${VERSION_IN}" >&2
+              exit 1
+            fi
+            NEWEST=$( { echo "${LATEST_FULL}"; echo "${V}"; } | sort -V | tail -n1)
+            if [ "${V}" = "${LATEST_FULL}" ] || [ "${NEWEST}" != "${V}" ]; then
+              echo "version ${V} is not newer than ${LATEST_FULL}" >&2
+              exit 1
+            fi
+            NEW_BASE="${V}"
+          fi
           echo "Target base: ${NEW_BASE}"
 
           if [ "${PRERELEASE}" = "true" ]; then
