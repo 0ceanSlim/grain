@@ -355,6 +355,13 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      # In the container, root runs git on a checkout owned by the runner's
+      # user, so git refuses it ("dubious ownership") once checkout is done.
+      # go list (run by swag) and git rev-parse need it trusted.
+      - name: Trust the checkout (Linux container)
+        if: runner.os == 'Linux'
+        run: git config --global --add safe.directory '*'
+
       - name: Download bundled www/
         uses: actions/download-artifact@v4
         with:
