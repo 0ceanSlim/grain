@@ -1,7 +1,10 @@
-FROM alpine:latest
+# The release binary links glibc (nostrdb is cgo), so the base is Debian,
+# not Alpine: Alpine's musl can't load it. The binary is built against
+# glibc 2.35, so bookworm's 2.36 runs it.
+FROM debian:bookworm-slim
 
 # Install dependencies for downloading and extracting releases
-RUN apk add --no-cache ca-certificates curl jq unzip tar gzip wget
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq tar gzip && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /tmp
 
@@ -29,8 +32,8 @@ RUN ARCH=$(uname -m) && \
 WORKDIR /app
 
 # Create non-root user for security
-RUN addgroup -g 1001 grain && \
-    adduser -D -s /bin/sh -u 1001 -G grain grain && \
+RUN groupadd -g 1001 grain && \
+    useradd -m -s /bin/sh -u 1001 -g grain grain && \
     chown -R grain:grain /app
 
 # Pre-create grain's data directory with the right ownership so a fresh
@@ -44,6 +47,6 @@ USER grain
 EXPOSE 8181
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8181/ || exit 1
+  CMD curl -fsS -o /dev/null http://localhost:8181/ || exit 1
 
 CMD ["./grain"]
