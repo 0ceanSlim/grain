@@ -36,7 +36,8 @@ var embeddedExamples embed.FS
 var embeddedWWW embed.FS
 
 // embeddedOpenAPI is the swag-generated OpenAPI document. The file is
-// produced by `make generate` (or the equivalent step in CI) and
+// produced by `make generate` (run by `make build`, or the equivalent
+// step in CI) and
 // rebuilt on every build — it's intentionally gitignored. If the file
 // is missing the build fails with "pattern docs/openapi/swagger.json:
 // no matching files found", which is the right signal: a binary

@@ -3,6 +3,14 @@
 # dev relay you can poke at in a browser.
 #
 # Targets:
+#   build      — build ./grain from source: the nostrdb C library, the
+#                page assets, the OpenAPI spec, then the Go binary.
+#                Needs Go 1.23+, a C compiler, make, curl and autotools
+#                (autoconf, automake, libtool). A plain `go build` fails
+#                without these steps.
+#   assets     — download the nostr-mill bundle and Swagger UI into
+#                www/static, at the versions Dockerfile.dev pins. Every
+#                page loads mill; /api/docs loads Swagger UI.
 #   generate   — regenerate the OpenAPI spec from swag annotations.
 #                Run this after adding or editing any `// @...` doc
 #                comments on HTTP handlers; the build embeds the
@@ -19,7 +27,30 @@
 
 DEV_COMPOSE = docker compose -f docs/docker/docker-compose.dev.yml
 
-.PHONY: generate dev-up dev-down dev-logs dev-rebuild
+# swag, pinned to the version release.yml uses. `go run` fetches it on
+# first use, so it doesn't need installing.
+SWAG ?= go run github.com/swaggo/swag/cmd/swag@v1.16.4
+
+.PHONY: build assets generate dev-up dev-down dev-logs dev-rebuild
+
+# Read from Dockerfile.dev so the versions are pinned in one place for
+# local builds. release.yml pins its own copy.
+MILL_VERSION ?= $(shell sed -n 's/^ARG MILL_VERSION=//p' docs/docker/Dockerfile.dev)
+SWAGGER_UI_VERSION ?= $(shell sed -n 's/^ARG SWAGGER_UI_VERSION=//p' docs/docker/Dockerfile.dev)
+
+build:
+	git submodule update --init --recursive
+	cd server/db/nostrdb && bash build.sh
+	$(MAKE) assets
+	$(MAKE) generate
+	CGO_ENABLED=1 go build -o grain .
+
+assets:
+	mkdir -p www/static/mill www/static/swagger
+	curl -fsSL -o www/static/mill/mill.umd.min.js https://cdn.jsdelivr.net/npm/nostr-mill@$(MILL_VERSION)/dist/mill.umd.min.js
+	curl -fsSL -o /tmp/grain-swagger-ui.tgz https://registry.npmjs.org/swagger-ui-dist/-/swagger-ui-dist-$(SWAGGER_UI_VERSION).tgz
+	tar -xzf /tmp/grain-swagger-ui.tgz -C www/static/swagger --strip-components=1 package/swagger-ui-bundle.js package/swagger-ui-standalone-preset.js package/swagger-ui.css
+	rm -f /tmp/grain-swagger-ui.tgz
 
 # `--parseDependency --parseInternal` makes swag follow imports into
 # our own internal packages so response struct fields resolve. Output
@@ -30,7 +61,7 @@ DEV_COMPOSE = docker compose -f docs/docker/docker-compose.dev.yml
 generate:
 	mkdir -p docs/openapi
 	@[ -s docs/openapi/swagger.json ] || printf '%s' '{"swagger":"2.0","info":{"title":"grain","version":"dev"},"paths":{}}' > docs/openapi/swagger.json
-	swag init --parseDependency --parseInternal -g main.go -o docs/openapi -ot json
+	$(SWAG) init --parseDependency --parseInternal -g main.go -o docs/openapi -ot json
 
 # Bring up a single fresh dev relay built from the working tree.
 # Healthcheck in the Dockerfile gates readiness so the echoed URL

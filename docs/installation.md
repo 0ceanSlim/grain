@@ -96,8 +96,10 @@ Building from source requires a C compiler and Go 1.23+ due to the embedded `nos
 ### Prerequisites
 
 - **Go 1.23+** - [Download Go](https://go.dev/dl/)
-- **C Compiler** (gcc or clang)
-- **Make** (for using build scripts)
+- **C compiler** (gcc or clang)
+- **make**, **git**, **curl** and **autotools** (autoconf, automake, libtool)
+
+On Debian or Ubuntu: `apt install build-essential git curl autoconf automake libtool`.
 
 ### Step 1: Clone and Build
 
@@ -106,9 +108,14 @@ Building from source requires a C compiler and Go 1.23+ due to the embedded `nos
 git clone --recursive https://github.com/0ceanslim/grain.git
 cd grain
 
-# Build binary
-go build -o grain .
+# Build the nostrdb C library, fetch the page assets, generate the
+# API spec, then build ./grain
+make build
 ```
+
+A plain `go build` doesn't work on a fresh clone. It needs the nostrdb library, the nostr-mill bundle and `docs/openapi/swagger.json`, which `make build` creates first. Without them it fails with `pattern docs/openapi/swagger.json: no matching files found`.
+
+A source build loads htmx, hyperscript and Tailwind from their CDNs and uses system fonts. The release binaries bundle those too.
 
 On Windows, it is recommended to use **MSYS2** with the `mingw-w64-x86_64-gcc` package for the C components.
 
