@@ -270,14 +270,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux builds run in Ubuntu 22.04 so the binary runs on older
+          # hosts: its GCC 11 builds for baseline x86-64 and its glibc
+          # 2.35 is the newest the binary can need, which covers Ubuntu
+          # 22.04 and Debian 12. The runner's own toolchain doesn't:
+          # ubuntu-latest moved to 26.04 before v0.8.2, whose GCC 15
+          # marked the binary x86-64-v3 (AVX2), and its glibc made it need
+          # 2.38. Older CPUs then refused it with "CPU ISA level is lower
+          # than required", and Debian 12 or Ubuntu 22.04 couldn't load it.
           - name: linux-amd64
             os: ubuntu-latest
+            container: ubuntu:22.04
             goos: linux
             goarch: amd64
             ext: tar.gz
             binary: grain
           - name: linux-arm64
             os: ubuntu-24.04-arm
+            container: ubuntu:22.04
             goos: linux
             goarch: arm64
             ext: tar.gz
@@ -302,7 +312,18 @@ jobs:
             ext: zip
             binary: grain.exe
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
+      # The container runs as root with no sudo. git must be there before
+      # checkout, or it downloads a tarball without the submodules.
+      - name: Install build deps (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential autoconf automake libtool git ca-certificates curl
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -313,13 +334,6 @@ jobs:
         with:
           name: www-bundled
           path: www/
-
-      # Linux build dependencies (autotools + gcc for nostrdb C library)
-      - name: Install build deps (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential autoconf automake libtool
 
       # macOS build dependencies
       - name: Install build deps (macOS)
@@ -404,6 +418,28 @@ jobs:
           go build -buildvcs=false \
             -ldflags "-w -s -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X main.GitCommit=${GIT_COMMIT}" \
             -o "${{ matrix.binary }}" .
+
+      # Fail the release if the Linux binary would refuse to start on an
+      # older host: no x86-64 level above baseline, nothing past glibc 2.35.
+      - name: Check the binary runs on older Linux hosts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          isa=$(readelf -n grain | grep -o 'x86 ISA needed:.*' || true)
+          echo "ISA: ${isa:-none}"
+          if echo "$isa" | grep -q 'x86-64-v[234]'; then
+            echo "::error::grain needs a newer x86-64 level than baseline: $isa"
+            exit 1
+          fi
+          glibc=$(objdump -T grain | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "Newest glibc symbol: $glibc"
+          newest=$( { echo "$glibc"; echo GLIBC_2.35; } | sort -V | tail -1)
+          if [ "$newest" != "GLIBC_2.35" ]; then
+            echo "::error::grain needs $glibc, newer than Ubuntu 22.04's GLIBC_2.35"
+            exit 1
+          fi
+          ./grain --version
 
       - name: Generate OpenAPI spec (Windows)
         if: runner.os == 'Windows'
