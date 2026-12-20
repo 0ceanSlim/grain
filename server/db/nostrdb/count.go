@@ -1,125 +1,149 @@
 package nostrdb
 
+/*
+#include "nostrdb.h"
+#include <stdlib.h>
+#include <stdint.h>
+
+// COUNT runs as one nostrdb visitor query: the plan walks its index and
+// matches each note in C, and the visitor counts. With several filters
+// the visitor collects note keys instead, so a note two filters match is
+// counted once.
+struct grain_count {
+	uint64_t cap;   // stop at this many visits
+	uint64_t n;     // visits so far
+	uint64_t *keys; // collected keys, when collecting
+	int collect;
+	int oom;
+};
+
+static enum ndb_visitor_action grain_count_visit(void *ctx, struct ndb_query_result *res)
+{
+	struct grain_count *c = ctx;
+	if (c->collect)
+		c->keys[c->n] = res->note_id;
+	c->n++;
+	return c->n >= c->cap ? NDB_VISITOR_STOP : NDB_VISITOR_CONT;
+}
+
+static int grain_cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+// grain_count runs the filters and sets *count to how many distinct notes
+// they match, stopping at cap. *capped is set when it stopped there.
+// Returns 0 on failure.
+static int grain_count(struct ndb_txn *txn, struct ndb_filter *filters,
+		       int num_filters, uint64_t cap, uint64_t *count,
+		       int *capped)
+{
+	struct grain_count c = { .cap = cap };
+	uint64_t i, uniq;
+	int rc;
+
+	if (num_filters > 1) {
+		c.collect = 1;
+		c.keys = malloc(cap * sizeof(uint64_t));
+		if (c.keys == NULL)
+			return 0;
+	}
+
+	// A visitor that stops makes the query report failure.
+	rc = ndb_query_visit(txn, filters, num_filters, grain_count_visit, &c);
+	*capped = c.n >= cap;
+	if (!rc && !*capped) {
+		free(c.keys);
+		return 0;
+	}
+
+	if (c.collect) {
+		qsort(c.keys, c.n, sizeof(uint64_t), grain_cmp_u64);
+		uniq = 0;
+		for (i = 0; i < c.n; i++) {
+			if (i == 0 || c.keys[i] != c.keys[i - 1])
+				uniq++;
+		}
+		free(c.keys);
+		*count = uniq;
+	} else {
+		*count = c.n;
+	}
+	return 1;
+}
+*/
+import "C"
 import (
-	"time"
+	"fmt"
+	"unsafe"
 
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
 
-// countHardCap bounds the worst-case work for a single COUNT request.
-// Above this we return the cap and report `approximate: true` per NIP-45.
+// countHardCap bounds the work of one COUNT. A count that reaches it is
+// reported as the cap, `approximate: true` per NIP-45.
 const countHardCap = 1_000_000
 
-// countPageSize is how many events COUNT reads per page; a var so tests
-// can cross page boundaries without storing maxQueryResults events.
-var countPageSize = maxQueryResults
-
-// CountFiltered returns the number of events matching `filters`. The
-// nostrdb query API is capped at maxQueryResults per call, so we page
-// backwards through created_at using the cursor pattern from the NIP-40
-// bootstrap. The bool return is true when the result is approximate:
+// CountFiltered returns how many stored events match any of filters,
+// counted inside nostrdb with no events copied out (#116). Each event is
+// counted once however many filters match it. The bool is true only when
+// the count reached countHardCap: with several filters that cap applies
+// to their matches before overlaps are taken out.
 //
-//   - hardCap reached,
-//   - multiple filters supplied (we sum per-filter counts; a multi-filter
-//     union that overlaps in event ids would double-count, and dedupe
-//     would require buffering all matched ids — defeating the purpose
-//     of COUNT vs REQ), or
-//   - more than maxQueryResults matching events share one created_at
-//     second, so a page can't hold them all and the count steps past it.
-//
-// Single-filter requests otherwise get an exact count.
+// Filter limits are ignored: NIP-45 counts every match.
 func (db *NDB) CountFiltered(filters []nostr.Filter) (int, bool, error) {
 	if len(filters) == 0 {
 		return 0, false, nil
 	}
 
-	logger := log.DBQuery()
-	approximate := len(filters) > 1
-	total := 0
+	cFilters := (*[1 << 16]C.struct_ndb_filter)(C.calloc(C.size_t(len(filters)), C.size_t(unsafe.Sizeof(C.struct_ndb_filter{}))))
+	if cFilters == nil {
+		return 0, false, fmt.Errorf("out of memory")
+	}
+	defer C.free(unsafe.Pointer(cFilters))
 
-	for _, base := range filters {
-		filterTotal, approx, err := countSingleFilter(db, base)
-		if err != nil {
-			return 0, false, err
+	built := 0
+	for i, f := range filters {
+		f.Limit = nil
+		f.Search = ""
+		if err := buildSingleNDBFilter(&cFilters[built], f); err != nil {
+			log.DBQuery().Warn("Dropping unconvertible filter from COUNT",
+				"index", i, "error", err)
+			continue
 		}
-		total += filterTotal
-		if approx {
-			approximate = true
+		built++
+	}
+	defer func() {
+		for i := 0; i < built; i++ {
+			C.ndb_filter_destroy(&cFilters[i])
 		}
-		if total >= countHardCap {
-			total = countHardCap
-			approximate = true
-			break
-		}
+	}()
+	if built == 0 {
+		return 0, false, fmt.Errorf("failed to build ndb filters: no convertible filters in request")
 	}
 
-	logger.Debug("Count completed",
-		"filter_count", len(filters),
+	txn, err := db.BeginQuery()
+	if err != nil {
+		return 0, false, err
+	}
+	defer txn.EndQuery()
+
+	var count C.uint64_t
+	var capped C.int
+	if C.grain_count(&txn.txn, &cFilters[0], C.int(built), countHardCap, &count, &capped) == 0 {
+		return 0, false, fmt.Errorf("ndb count query failed")
+	}
+
+	approximate := capped != 0
+	total := int(count)
+	if approximate {
+		total = countHardCap
+	}
+	log.DBQuery().Debug("Count completed",
+		"filter_count", built,
 		"total", total,
 		"approximate", approximate)
-	return total, approximate, nil
-}
-
-// countSingleFilter pages through one filter and returns its match count
-// plus whether that count is approximate.
-//
-// Each full page is counted only down to, but not including, its oldest
-// second. The next page starts at that second (until is inclusive), so
-// events sharing a second across a page boundary are counted once.
-func countSingleFilter(db *NDB, base nostr.Filter) (int, bool, error) {
-	pageSize := countPageSize
-
-	cursor := base.Until
-	total := 0
-	approximate := false
-
-	for {
-		limit := pageSize
-		page := base
-		page.Limit = &limit
-		page.Until = cursor
-
-		events, err := db.Query([]nostr.Filter{page}, pageSize)
-		if err != nil {
-			return 0, false, err
-		}
-		if len(events) < pageSize {
-			total += len(events)
-			break
-		}
-
-		oldestTs := events[0].CreatedAt
-		for _, e := range events {
-			if e.CreatedAt < oldestTs {
-				oldestTs = e.CreatedAt
-			}
-		}
-		newer := 0
-		for _, e := range events {
-			if e.CreatedAt > oldestTs {
-				newer++
-			}
-		}
-
-		next := oldestTs
-		if newer == 0 {
-			// The whole page is one second with more beyond it: count
-			// the page and step past the second.
-			total += len(events)
-			approximate = true
-			next = oldestTs - 1
-		} else {
-			total += newer
-		}
-		if total >= countHardCap {
-			return countHardCap, true, nil
-		}
-		nextTime := time.Unix(next, 0)
-		if base.Since != nil && nextTime.Before(*base.Since) {
-			break
-		}
-		cursor = &nextTime
-	}
 	return total, approximate, nil
 }

@@ -92,32 +92,33 @@ func TestNIP45_CountEmptyResult(t *testing.T) {
 	}
 }
 
-func TestNIP45_CountMultiFilterApproximate(t *testing.T) {
+// Several filters count their union exactly: an event both match counts
+// once.
+func TestNIP45_CountMultiFilterUnion(t *testing.T) {
 	kp := tests.NewTestKeypair()
 	c := tests.NewTestClient(t)
 	defer c.Close()
 
-	evt := kp.SignEvent(1, "multifilter", nil)
-	c.SendEvent(evt)
-	if ok, reason := c.ExpectOK(evt.ID, 3*time.Second); !ok {
-		t.Fatalf("publish rejected: %q", reason)
-	}
-	if !c.AwaitCommit(evt.ID, 5*time.Second) {
-		t.Fatalf("event not committed in time")
+	for _, kind := range []int{1, 7} {
+		evt := kp.SignEvent(kind, "multifilter", nil)
+		c.SendEvent(evt)
+		if ok, reason := c.ExpectOK(evt.ID, 3*time.Second); !ok {
+			t.Fatalf("publish rejected: %q", reason)
+		}
+		if !c.AwaitCommit(evt.ID, 5*time.Second) {
+			t.Fatalf("event not committed in time")
+		}
 	}
 
 	subID := tests.RandomSubID()
 	sendCount(c, subID,
 		map[string]interface{}{"authors": []string{kp.PubKey}},
-		map[string]interface{}{"kinds": []int{1}},
+		map[string]interface{}{"authors": []string{kp.PubKey}, "kinds": []int{1}},
 	)
 
 	count, approximate := expectCount(t, c, subID, 3*time.Second)
-	if count < 1 {
-		t.Fatalf("expected >=1 from multi-filter union, got %d", count)
-	}
-	if !approximate {
-		t.Errorf("expected approximate=true for multi-filter request, got exact")
+	if count != 2 || approximate {
+		t.Fatalf("multi-filter union = %d (approximate %v), want exactly 2", count, approximate)
 	}
 }
 

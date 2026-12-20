@@ -66,18 +66,14 @@ func TestQuery_LimitZero(t *testing.T) {
 	}
 }
 
-// COUNT stays exact when a second's events straddle a page boundary, and
-// says approximate when one second holds more than a page.
-func TestCount_PageBoundaries(t *testing.T) {
+// COUNT is exact: however many events share a second, and for several
+// filters that match some of the same events.
+func TestCount_Exact(t *testing.T) {
 	db := openTempDB(t)
-	old := countPageSize
-	countPageSize = 10
-	t.Cleanup(func() { countPageSize = old })
-
 	priv, pub := newTestKey(t)
 	base := time.Now().Unix() - 1000
 
-	// 7 seconds of 3 events each: every page of 10 ends mid-second.
+	// 7 seconds of 3 events, then 25 events in one second.
 	want := 0
 	for sec := int64(0); sec < 7; sec++ {
 		for i := 0; i < 3; i++ {
@@ -85,27 +81,37 @@ func TestCount_PageBoundaries(t *testing.T) {
 			want++
 		}
 	}
-	got, approx, err := db.CountFiltered([]nostr.Filter{{Authors: []string{pub}}})
-	if err != nil {
-		t.Fatalf("count: %v", err)
-	}
-	if got != want || approx {
-		t.Fatalf("count = %d (approximate %v), want exactly %d", got, approx, want)
+	for i := 0; i < 25; i++ {
+		storeAll(t, db, signEvent(t, priv, pub, 7, strings.Repeat("x", i+1), nil, base+100))
+		want++
 	}
 
-	// 12 events in one second can't fit a page of 10.
-	priv2, pub2 := newTestKey(t)
-	for i := 0; i < 12; i++ {
-		storeAll(t, db, signEvent(t, priv2, pub2, 1, strings.Repeat("x", i+1), nil, base))
-	}
-	_, approx, err = db.CountFiltered([]nostr.Filter{{Authors: []string{pub2}}})
-	if err != nil {
-		t.Fatalf("count: %v", err)
-	}
-	if !approx {
-		t.Fatal("a second larger than a page was counted as exact")
+	since := time.Unix(base+3, 0)
+	for name, tc := range map[string]struct {
+		filters []nostr.Filter
+		want    int
+	}{
+		"author":               {[]nostr.Filter{{Authors: []string{pub}}}, want},
+		"kind in one second":   {[]nostr.Filter{{Kinds: []int{7}}}, 25},
+		"since":                {[]nostr.Filter{{Authors: []string{pub}, Since: &since}}, 4*3 + 25},
+		"tag":                  {[]nostr.Filter{{Tags: map[string][]string{"n": {"a"}}}}, 7},
+		"union, no overlap":    {[]nostr.Filter{{Kinds: []int{1}}, {Kinds: []int{7}}}, want},
+		"union with overlap":   {[]nostr.Filter{{Authors: []string{pub}}, {Kinds: []int{7}}, {Tags: map[string][]string{"n": {"b"}}}}, want},
+		"limit ignored":        {[]nostr.Filter{{Authors: []string{pub}, Limit: intPtr(5)}}, want},
+		"nothing":              {[]nostr.Filter{{Kinds: []int{4242}}}, 0},
+		"everything + nothing": {[]nostr.Filter{{}, {Kinds: []int{4242}}}, want},
+	} {
+		got, approx, err := db.CountFiltered(tc.filters)
+		if err != nil {
+			t.Fatalf("%s: count: %v", name, err)
+		}
+		if got != tc.want || approx {
+			t.Errorf("%s: count = %d (approximate %v), want exactly %d", name, got, approx, tc.want)
+		}
 	}
 }
+
+func intPtr(n int) *int { return &n }
 
 // A deleted event can't be published again, and neither can a version of
 // a deleted address older than its deletion.

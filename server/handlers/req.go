@@ -357,8 +357,8 @@ func areFiltersIdentical(filters1, filters2 []nostr.Filter) bool {
 // pagedTextSearch runs the NIP-50 search on `f` and pages through the
 // nostrdb 128-result-per-call cap until either the filter's limit (at most
 // effectiveLimit) is filled, the search is exhausted, or the filter's Since bound is
-// crossed. Same Until-cursor pattern as CountFiltered and the
-// expiration bootstrap; same same-second-tie undercount caveat.
+// crossed. Same Until-cursor pattern as the expiration bootstrap, and
+// the same caveat: a second split across pages loses its remainder.
 func pagedTextSearch(db *nostrdb.NDB, f nostr.Filter, effectiveLimit int) ([]nostr.Event, error) {
 	const pageSize = 128
 	if f.Limit != nil && *f.Limit == 0 {

@@ -113,7 +113,7 @@ func TestNIP50_CombinedWithAuthor(t *testing.T) {
 
 // Paging beyond nostrdb's MAX_TEXT_SEARCH_RESULTS=128 is handled by
 // pagedTextSearch in handlers/req.go (Until-cursor loop, same shape as
-// CountFiltered and the expiration bootstrap). Verifying it
+// the expiration bootstrap). Verifying it
 // end-to-end requires the test client to consume >128 EVENT frames in
 // rapid succession, which the shared TestClient.ReadMessage helper
 // can't do reliably — golang.org/x/net/websocket's Conn.Read is
