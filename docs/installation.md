@@ -12,6 +12,7 @@ Complete installation instructions for setting up your GRAIN relay server.
 - [Data Directory & Storage](#data-directory--storage)
 - [First Run Setup](#first-run-setup)
 - [Configuration](#configuration)
+- [Backup, Moving and Upgrading](#backup-moving-and-upgrading)
 - [Service Installation](#service-installation)
 - [Verification](#verification)
 - [Troubleshooting](#troubleshooting)
@@ -193,6 +194,29 @@ GRAIN uses hot-reloading for all configuration files. You can edit them while th
 - **`relay_metadata.json`**: Public info served via NIP-11.
 
 See the [Configuration Guide](configuration.md) for full details.
+
+---
+
+## Backup, Moving and Upgrading
+
+`--export` writes the relay's events as JSON lines, one event per line, the same format `--import` reads. It reads a single snapshot and never writes, so the relay can keep running while it works.
+
+```bash
+./grain --export events.jsonl          # every stored event
+./grain --export - | gzip > events.jsonl.gz
+./grain --export notes.jsonl --kinds 1,30023 --since 1704067200
+```
+
+`--authors <hex>,<hex>` and `--until <unix>` narrow it too. Pass `--data-dir` if the relay doesn't use the default data directory.
+
+The LMDB files under `data/` only open with the same nostrdb build. A JSONL export moves to any grain version, to another host, or to another relay:
+
+1. Export from the running relay: `./grain --export events.jsonl`
+2. Stop the relay and move `data/` aside.
+3. Install the new version (or move to the new host).
+4. Import: `./grain --import events.jsonl`, then start the relay.
+
+An export holds what the relay stores, gift wraps included, so keep the file as private as the relay's data directory.
 
 ---
 

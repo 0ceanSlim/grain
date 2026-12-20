@@ -85,6 +85,21 @@ func main() {
 		return
 	}
 
+	// Handle --export flag: write stored events as JSONL and exit. Safe
+	// beside a running relay: it only reads.
+	exportFile, exportFilter, err := server.ParseExportArgs(os.Args[1:])
+	if err != nil {
+		fmt.Printf("Export: %v\n", err)
+		os.Exit(1)
+	}
+	if exportFile != "" {
+		if err := server.ExportEvents(exportFile, exportFilter); err != nil {
+			fmt.Fprintf(os.Stderr, "Export failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Handle --delete / --delete-file flags: physically remove events and exit.
 	// No signature check — shell access is the authorization boundary, same
 	// trust model as --import.
