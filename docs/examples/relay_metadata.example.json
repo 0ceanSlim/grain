@@ -9,7 +9,7 @@
   "icon": "",
   "pubkey": "",
   "contact": "",
-  "supported_nips": [1, 9, 11, 40, 42, 45, 50, 70, 86],
+  "supported_nips": [1, 9, 11, 40, 42, 45, 50, 70, 77, 86],
   "software": "https://github.com/0ceanslim/grain",
   "version": "0.0.0-dev",
   "privacy_policy": "",

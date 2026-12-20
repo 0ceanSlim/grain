@@ -323,4 +323,5 @@ func CleanupClient(client nostr.ClientInterface) {
 	defer authMu.Unlock()
 	delete(challenges, client)
 	delete(authSessions, client)
+	cleanupNeg(client)
 }

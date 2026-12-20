@@ -1002,19 +1002,25 @@ func clientReader(client *Client) {
 			// NIP). Reply with PONG so the WARN log doesn't fire and
 			// the client knows the relay is alive.
 			client.SendMessage([]interface{}{"PONG"})
-		case "NEG-OPEN":
-			// NIP-77 negentropy isn't implemented (#47). Refuse it so the
-			// client falls back to REQ now instead of waiting out a timeout.
-			if len(message) >= 2 {
-				if subID, ok := message[1].(string); ok {
-					client.SendMessage([]interface{}{"NEG-ERR", subID, "error: NIP-77 negentropy is not supported by this relay"})
-				}
+		case "NEG-OPEN", "NEG-MSG", "NEG-CLOSE":
+			// NIP-77 negentropy sync. Every one names a subscription id.
+			if len(message) < 2 {
+				continue
 			}
-		case "NEG-MSG", "NEG-CLOSE":
-			// No negentropy session can exist, since NEG-OPEN is refused.
-			log.RelayClient().Debug("Ignoring negentropy message",
+			if _, ok := message[1].(string); !ok {
+				continue
+			}
+			log.RelayClient().Debug("Processing negentropy message",
 				"type", messageType,
 				"client_id", client.id)
+			switch messageType {
+			case "NEG-OPEN":
+				handlers.HandleNegOpen(client, message)
+			case "NEG-MSG":
+				handlers.HandleNegMsg(client, message)
+			default:
+				handlers.HandleNegClose(client, message)
+			}
 		default:
 			log.RelayClient().Warn("Unknown message type",
 				"type", messageType,
