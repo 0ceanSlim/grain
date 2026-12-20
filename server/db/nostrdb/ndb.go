@@ -60,8 +60,11 @@ const (
 	// repost, reaction and zap counters, which grain never reads and which
 	// each commit would otherwise have to write. NO_REPOST_INGEST (1<<5)
 	// stops nostrdb from also storing the note embedded in a kind-6 repost:
-	// a relay must hold only what was published to it.
-	relayFlags = 1<<3 | 1<<4 | 1<<5
+	// a relay must hold only what was published to it. DEFER_FULLTEXT
+	// (1<<6) commits a note, and so acks it, before its NIP-50 text index
+	// is written: the writer indexes text in batches, at most 100 ms behind
+	// (#118).
+	relayFlags = 1<<3 | 1<<4 | 1<<5 | 1<<6
 )
 
 // DefaultFulltextKinds is the kind set grain indexes for NIP-50 search

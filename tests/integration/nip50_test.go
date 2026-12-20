@@ -45,14 +45,12 @@ func TestNIP50_BasicMatch(t *testing.T) {
 	if ok, reason := c.ExpectOK(noMatch.ID, 3*time.Second); !ok {
 		t.Fatalf("publish rejected: %q", reason)
 	}
-	// FIFO commit: awaiting the last published implies both are searchable.
+	// FIFO commit: awaiting the last published implies both are stored.
 	if !c.AwaitCommit(noMatch.ID, 5*time.Second) {
 		t.Fatalf("events not committed in time")
 	}
 
-	sub := tests.RandomSubID()
-	c.Subscribe(sub, map[string]interface{}{"search": tok})
-	got := c.ExpectEOSE(sub, 3*time.Second)
+	got := c.AwaitSearch(map[string]interface{}{"search": tok}, 1, 5*time.Second)
 
 	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 search match, got %d", len(got))
@@ -96,13 +94,10 @@ func TestNIP50_CombinedWithAuthor(t *testing.T) {
 		t.Fatalf("events not committed in time")
 	}
 
-	sub := tests.RandomSubID()
-	c.Subscribe(sub, map[string]interface{}{
+	got := c.AwaitSearch(map[string]interface{}{
 		"search":  tok,
 		"authors": []string{authorA.PubKey},
-	})
-
-	got := c.ExpectEOSE(sub, 3*time.Second)
+	}, 1, 5*time.Second)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 match constrained to authorA, got %d", len(got))
 	}

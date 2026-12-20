@@ -221,7 +221,7 @@ Override with the `--data-dir <path>` CLI flag or `GRAIN_DATA_DIR` environment v
 
 `map_size_mb` sets the LMDB map size ceiling — it is a reservation of address space, not a pre-allocation on disk. Raise it before the database fills up; the process must restart to pick up a new value. Migrating from a v0.4.x MongoDB deployment? Use the `--import` CLI flag to bulk-load legacy exports into nostrdb.
 
-`fulltext_kinds` lists the event kinds whose `content` is tokenized into the NIP-50 search index. The default covers profile metadata (0), text notes (1) and long-form articles (30023); relays hosting apps with their own kinds can add them here (up to 64). The index is built at write time, so a change only affects events stored after the next restart — earlier events of a newly added kind stay unsearchable, and removing a kind leaves its existing rows in place. An explicit empty list (`fulltext_kinds: []`) disables the text index; `search` filters then return nothing.
+`fulltext_kinds` lists the event kinds whose `content` is tokenized into the NIP-50 search index. The default covers profile metadata (0), text notes (1) and long-form articles (30023); relays hosting apps with their own kinds can add them here (up to 64). The index is written just after each event is stored, in batches, so a new event becomes searchable within about 100 ms of its `OK`. A change to the list only affects events stored after the next restart — earlier events of a newly added kind stay unsearchable, and removing a kind leaves its existing rows in place. An explicit empty list (`fulltext_kinds: []`) disables the text index; `search` filters then return nothing.
 
 ### Client Configuration
 

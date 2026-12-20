@@ -381,6 +381,24 @@ func (c *TestClient) AwaitCommit(evtID string, timeout time.Duration) bool {
 	return false
 }
 
+// AwaitSearch repeats a REQ with filter until its stored results number
+// want, or timeout passes, and returns the last results. A NIP-50 text
+// index is written shortly after its note commits (#118), so a search
+// straight after AwaitCommit can still miss a fresh note.
+func (c *TestClient) AwaitSearch(filter map[string]interface{}, want int, timeout time.Duration) []map[string]interface{} {
+	deadline := time.Now().Add(timeout)
+	for {
+		sub := RandomSubID()
+		c.Subscribe(sub, filter)
+		got := c.ExpectEOSE(sub, 3*time.Second)
+		c.SendMessage([]interface{}{"CLOSE", sub})
+		if len(got) == want || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Close closes the WebSocket connection
 func (c *TestClient) Close() {
 	c.conn.Close()
