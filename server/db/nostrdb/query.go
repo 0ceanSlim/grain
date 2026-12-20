@@ -9,7 +9,6 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"sync"
 	"unsafe"
 
@@ -46,103 +45,19 @@ func (db *NDB) Query(filters []nostr.Filter, limit int) ([]nostr.Event, error) {
 	return txn.Query(filters, limit)
 }
 
-// Query executes NIP-01 filters within an existing transaction.
+// Query executes NIP-01 filters within an existing transaction. Each
+// filter gets its own limit, capped at limit; the result is their union,
+// newest first, each event once (see queryHits). REQ streams the same set
+// with StreamQuery instead.
 func (txn *Txn) Query(filters []nostr.Filter, limit int) ([]nostr.Event, error) {
-	// NIP-01: a filter with limit 0 asks for no stored events, only live
-	// ones, and nostrdb would read 0 as no limit.
-	wanted := make([]nostr.Filter, 0, len(filters))
-	for _, f := range filters {
-		if f.Limit == nil || *f.Limit != 0 {
-			wanted = append(wanted, f)
-		}
+	hits, err := txn.queryHits(filters, limit)
+	if err != nil || len(hits) == 0 {
+		return nil, err
 	}
-	filters = wanted
-	if len(filters) == 0 {
-		return nil, nil
+	events := make([]nostr.Event, len(hits))
+	for i, h := range hits {
+		events[i] = noteToEventDirect(h.note)
 	}
-
-	if limit <= 0 {
-		limit = 1000
-	}
-	if limit > maxQueryResults {
-		limit = maxQueryResults
-	}
-
-	// NIP-01 gives each filter its own limit, so each filter is its own
-	// nostrdb query, capped at its limit or `limit`, whichever is lower.
-	// One shared result array would hand the later filters whatever the
-	// earlier ones left (#124). The reply is the union: newest first, each
-	// event once.
-	// A filter that fails to convert (a malformed #q address, say) is
-	// dropped with a warning: one bad filter shouldn't sink the client's
-	// valid ones. Only an all-bad request errors.
-	var events []nostr.Event
-	var seen map[string]struct{} // only a union of several filters can repeat an event
-	if len(filters) > 1 {
-		seen = make(map[string]struct{})
-	}
-	built := 0
-	for i, f := range filters {
-		capacity := limit
-		if f.Limit != nil && *f.Limit > 0 && *f.Limit < capacity {
-			capacity = *f.Limit
-		}
-
-		var nf C.struct_ndb_filter
-		if err := buildSingleNDBFilter(&nf, f); err != nil {
-			// buildSingleNDBFilter already destroyed the failed filter.
-			log.DBQuery().Warn("Dropping unconvertible filter from REQ",
-				"index", i, "error", err)
-			continue
-		}
-		built++
-
-		results := make([]C.struct_ndb_query_result, capacity)
-		var count C.int
-		rc := C.ndb_query(&txn.txn, &nf, 1, &results[0], C.int(capacity), &count)
-		C.ndb_filter_destroy(&nf)
-		if rc == 0 {
-			return nil, fmt.Errorf("ndb_query failed")
-		}
-
-		if events == nil {
-			events = make([]nostr.Event, 0, int(count))
-		}
-		for j := 0; j < int(count); j++ {
-			if results[j].note == nil {
-				continue
-			}
-			evt := noteToEventDirect(results[j].note)
-			if seen != nil {
-				if _, dup := seen[evt.ID]; dup {
-					continue
-				}
-				seen[evt.ID] = struct{}{}
-			}
-			events = append(events, evt)
-		}
-	}
-
-	if built == 0 {
-		return nil, fmt.Errorf("failed to build ndb filters: no convertible filters in request")
-	}
-
-	log.DBQuery().Debug("Query executed",
-		"filter_count", len(filters),
-		"results", len(events),
-		"limit", limit)
-
-	// nostrdb returns results in index order — storage order for an unfiltered
-	// query, not created_at. NIP-01 expects newest-first, so sort here; every
-	// caller (REQ fulfilment, the purge scan) then sees a consistent order.
-	// Same-second events go lowest id first, as NIP-01 orders them.
-	sort.Slice(events, func(i, j int) bool {
-		if events[i].CreatedAt != events[j].CreatedAt {
-			return events[i].CreatedAt > events[j].CreatedAt
-		}
-		return events[i].ID < events[j].ID
-	})
-
 	return events, nil
 }
 

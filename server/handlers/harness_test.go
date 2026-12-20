@@ -120,7 +120,11 @@ func (c *recClient) record(msg interface{}) {
 
 func (c *recClient) SendMessage(msg interface{})               { c.record(msg) }
 func (c *recClient) SendMessageBlocking(msg interface{}) error { c.record(msg); return nil }
-func (c *recClient) GetWS() *websocket.Conn                    { return nil }
+func (c *recClient) SendRawBlocking(frame []byte) error {
+	c.record(json.RawMessage(append([]byte(nil), frame...)))
+	return nil
+}
+func (c *recClient) GetWS() *websocket.Conn { return nil }
 func (c *recClient) GetSubscriptions() map[string][]nostr.Filter {
 	c.mu.Lock()
 	defer c.mu.Unlock()

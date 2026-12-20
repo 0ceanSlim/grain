@@ -9,6 +9,9 @@ type ClientInterface interface {
 	// loops that need producer/consumer rate parity. Never call from
 	// BroadcastEvent. Returns non-nil if the client has gone away.
 	SendMessageBlocking(msg interface{}) error
+	// SendRawBlocking is SendMessageBlocking for a message that is already
+	// wire JSON, such as a REQ result rendered straight from storage.
+	SendRawBlocking(frame []byte) error
 	GetWS() *websocket.Conn
 	GetSubscriptions() map[string][]Filter
 	SetSubscription(subID string, filters []Filter)

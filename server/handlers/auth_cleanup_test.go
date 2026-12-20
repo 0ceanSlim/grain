@@ -16,6 +16,7 @@ type noopClient struct{}
 
 func (noopClient) SendMessage(interface{})                          {}
 func (noopClient) SendMessageBlocking(interface{}) error            { return nil }
+func (noopClient) SendRawBlocking([]byte) error                     { return nil }
 func (noopClient) GetWS() *websocket.Conn                           { return nil }
 func (noopClient) GetSubscriptions() map[string][]nostr.Filter      { return nil }
 func (noopClient) SetSubscription(string, []nostr.Filter)           {}

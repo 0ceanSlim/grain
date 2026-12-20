@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -158,23 +159,78 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 		}
 	}
 
-	var queriedEvents []nostr.Event
+	// NIP-40: expired events are never served, even if the sweeper hasn't
+	// reached them yet. NIP-17 DM privacy (#73): a gift wrap goes only to
+	// the AUTHed p-tagged recipient, however the filter was shaped.
+	nowUnix := time.Now().Unix()
+	authedPubkey := GetAuthedPubkey(client)
+	delivered := 0
+	skippedExpired := 0
+	skippedProtected := 0
+	aborted := false
+
+	// Search results are sent after the rest, minus what was already sent.
+	var seen map[string]struct{}
+	if len(searchFilters) > 0 {
+		seen = make(map[string]struct{})
+	}
+
+	// Stored events stream out a page at a time, each sent as nostrdb
+	// serializes it, with no decode into Go and back (#115). Sends block
+	// until the client's writer takes the frame (see SendMessageBlocking:
+	// without backpressure a large REQ overruns the per-client buffer and
+	// trips the slow-consumer guard), and no read transaction is held
+	// while they wait.
 	if len(nonSearch) > 0 {
-		evts, err := db.Query(nonSearch, effectiveLimit)
-		if err != nil {
-			log.Req().Error("Error querying events",
-				"sub_id", subID,
-				"error", err)
-			response.SendClosed(client, subID, "error: could not query events")
-			return
+		prefix := eventFramePrefix(subID)
+		visit := func(n nostrdb.Note, dst []byte) ([]byte, bool) {
+			if ts, ok := n.Expiration(); ok && ts <= nowUnix {
+				skippedExpired++
+				return dst, false
+			}
+			if config.IsDMProtectedKind(n.Kind()) &&
+				(authedPubkey == "" || !n.HasTag("p", authedPubkey)) {
+				skippedProtected++
+				return dst, false
+			}
+			if seen != nil {
+				seen[n.ID()] = struct{}{}
+			}
+			dst = append(dst, prefix...)
+			dst, err := n.AppendJSON(dst)
+			if err != nil {
+				log.Req().Warn("Skipping event that can't be serialized",
+					"sub_id", subID, "event_id", n.ID(), "error", err)
+				return dst, false
+			}
+			return append(dst, ']'), true
 		}
-		queriedEvents = append(queriedEvents, evts...)
+		clientGone := false
+		emit := func(frame []byte) error {
+			if err := client.SendRawBlocking(frame); err != nil {
+				clientGone = true
+				return err
+			}
+			return nil
+		}
+		sent, err := db.StreamQuery(nonSearch, effectiveLimit, visit, emit)
+		delivered += sent
+		if err != nil {
+			if !clientGone {
+				log.Req().Error("Error querying events",
+					"sub_id", subID,
+					"error", err)
+				response.SendClosed(client, subID, "error: could not query events")
+				return
+			}
+			aborted = true
+		}
 	}
-	seen := make(map[string]struct{}, len(queriedEvents))
-	for _, e := range queriedEvents {
-		seen[e.ID] = struct{}{}
-	}
+
 	for _, sf := range searchFilters {
+		if aborted {
+			break
+		}
 		evts, err := pagedTextSearch(db, sf, effectiveLimit)
 		if err != nil {
 			log.Req().Error("Error executing search",
@@ -183,58 +239,33 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 			response.SendClosed(client, subID, "error: could not run search")
 			return
 		}
-		for _, e := range evts {
-			if _, dup := seen[e.ID]; dup {
+		for _, evt := range evts {
+			if _, dup := seen[evt.ID]; dup {
 				continue
 			}
-			seen[e.ID] = struct{}{}
-			queriedEvents = append(queriedEvents, e)
+			seen[evt.ID] = struct{}{}
+			if validation.IsExpired(evt, nowUnix) {
+				skippedExpired++
+				continue
+			}
+			if !CanServeProtectedEvent(evt, authedPubkey) {
+				skippedProtected++
+				continue
+			}
+			if err := client.SendMessageBlocking([]interface{}{"EVENT", subID, evt}); err != nil {
+				aborted = true
+				break
+			}
+			delivered++
 		}
 	}
 
-	// Send historical events to client. Use SendMessageBlocking so the
-	// producer (this loop) stays in step with the writeLoop consumer —
-	// without backpressure, a 500-event REQ would shove all 500 events
-	// into the per-client buffer faster than the WS write rate could
-	// drain, overflow the channel, and hit the slow-consumer guard,
-	// disconnecting a perfectly healthy client mid-fulfillment. See
-	// the SendMessageBlocking docstring for the full pathology.
-	// NIP-40: drop events whose expiration has passed. Defense in depth
-	// alongside the background sweeper — guarantees expired events are
-	// never served even if a sweep hasn't yet reached them.
-	nowUnix := time.Now().Unix()
-	authedPubkey := GetAuthedPubkey(client)
-	delivered := 0
-	skippedExpired := 0
-	skippedProtected := 0
-	aborted := false
-	for _, evt := range queriedEvents {
-		if validation.IsExpired(evt, nowUnix) {
-			skippedExpired++
-			continue
-		}
-		// NIP-17 DM privacy (#73): never serve a gift wrap to anyone but the
-		// AUTHed p-tagged recipient, regardless of how the filter was shaped.
-		if !CanServeProtectedEvent(evt, authedPubkey) {
-			skippedProtected++
-			continue
-		}
-		if err := client.SendMessageBlocking([]interface{}{"EVENT", subID, evt}); err != nil {
-			// Client gone; skip the rest and the EOSE. The
-			// "Subscription established" log below will still
-			// fire so we have a record of how many made it.
-			log.Req().Debug("REQ fulfillment aborted: client disconnected",
-				"sub_id", subID,
-				"delivered", delivered,
-				"total_queried", len(queriedEvents))
-			aborted = true
-			break
-		}
-		delivered++
-	}
-	if !aborted {
-		// Only send EOSE if we delivered the whole historical batch
-		// (expired-skipped events count as delivered for EOSE purposes).
+	if aborted {
+		// Client gone; no EOSE. The log below records how many made it.
+		log.Req().Debug("REQ fulfillment aborted: client disconnected",
+			"sub_id", subID,
+			"delivered", delivered)
+	} else {
 		_ = client.SendMessageBlocking([]interface{}{"EOSE", subID})
 	}
 
@@ -251,6 +282,18 @@ func HandleReq(client nostr.ClientInterface, message []interface{}) {
 	// 2. Client disconnects
 	// 3. New REQ with same subID (replaces this one)
 	// 4. Subscription limit reached (oldest removed)
+}
+
+// eventFramePrefix is the start of an EVENT message for subID, up to where
+// the event's JSON goes.
+func eventFramePrefix(subID string) []byte {
+	var buf bytes.Buffer
+	buf.WriteString(`["EVENT",`)
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // as marshalWire: clients choke on \u0026
+	_ = enc.Encode(subID)    // a string always encodes
+	b := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
+	return append(b, ',')
 }
 
 // parseFilters strictly parses the filter objects of a REQ or COUNT. Filters

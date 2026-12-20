@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/0ceanslim/grain/server/db/nostrdb"
 	nostr "github.com/0ceanslim/grain/server/types"
 )
 
@@ -270,4 +273,60 @@ func TestDeletion(t *testing.T) {
 	if ok, reason := c2.ok(t, note.ID); ok || !hasPrefix(reason, "blocked:") {
 		t.Fatalf("republished deleted event: OK = %v %q", ok, reason)
 	}
+}
+
+// A REQ streams only what this connection may see: no expired events, and
+// gift wraps only to their AUTHed recipient. An odd subscription id still
+// comes back as sent.
+func TestReqOmitsExpiredAndOthersGiftWraps(t *testing.T) {
+	k, r := newKey(t), newKey(t)
+	now := time.Now().Unix()
+	plain := k.sign(t, 1, "plain", nil, now-30)
+	expired := k.sign(t, 1, "expired", [][]string{{"expiration", fmt.Sprint(now - 10)}}, now-40)
+	wrap := k.sign(t, 1059, "sealed", [][]string{{"p", r.pub}}, now-20)
+	db := nostrdb.GetDB()
+	for _, e := range []nostr.Event{plain, expired, wrap} {
+		// Straight to the store: the EVENT handler would refuse the
+		// expired one.
+		if err := db.StoreEvent(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	subID := `s"&<` + string(rune(92)) + "é"
+	req := `["REQ",` + mustJSON(t, subID) + `,{"authors":["` + k.pub + `"]}]`
+
+	c := newRecClient()
+	from := c.count()
+	send(t, c, req)
+	got, closed := c.sub(t, from, subID)
+	if closed != "" || len(got) != 1 || got[0].ID != plain.ID {
+		t.Fatalf("unauthenticated: got %v (closed %q), want only the plain note", eventIDsOf(got), closed)
+	}
+	if !reflect.DeepEqual(got[0], plain) {
+		t.Fatalf("served event differs from the stored one:\n got  %+v\n want %+v", got[0], plain)
+	}
+
+	rc := newRecClient()
+	SetChallengeForConnection(rc, "chal-r")
+	t.Cleanup(func() { CleanupClient(rc) })
+	auth := r.sign(t, 22242, "", [][]string{{"challenge", "chal-r"}, {"relay", testRelayURL}}, now)
+	send(t, rc, `["AUTH",`+mustJSON(t, auth)+`]`)
+	if ok, reason := rc.ok(t, auth.ID); !ok {
+		t.Fatal(reason)
+	}
+	from = rc.count()
+	send(t, rc, req)
+	got, closed = rc.sub(t, from, subID)
+	if closed != "" || len(got) != 2 || got[0].ID != wrap.ID || got[1].ID != plain.ID {
+		t.Fatalf("recipient: got %v (closed %q), want the wrap then the plain note", eventIDsOf(got), closed)
+	}
+}
+
+func eventIDsOf(evts []nostr.Event) []string {
+	ids := make([]string, len(evts))
+	for i, e := range evts {
+		ids[i] = e.ID
+	}
+	return ids
 }

@@ -414,6 +414,23 @@ func (c *Client) SendMessageBlocking(msg interface{}) error {
 	}
 }
 
+// SendRawBlocking enqueues an already-encoded message with the same
+// backpressure as SendMessageBlocking. The caller must not modify frame
+// afterwards: writeLoop sends it as is, later.
+func (c *Client) SendRawBlocking(frame []byte) error {
+	select {
+	case <-c.ctx.Done():
+		return errClientGone
+	default:
+	}
+	select {
+	case c.outgoing <- frame:
+		return nil
+	case <-c.ctx.Done():
+		return errClientGone
+	}
+}
+
 // writeLoop is the only goroutine that writes to c.ws. It drains the
 // outgoing channel, applies the per-message write deadline, and exits
 // when the context is cancelled. Centralising writes removes the need
