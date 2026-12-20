@@ -9,16 +9,16 @@ import (
 )
 
 // stubClient builds a *Client suitable for SendMessageBlocking tests.
-// Only the fields the function reads (ctx, id, outgoing) are populated;
+// Only the fields the function reads (ctx, id, out) are populated;
 // ws stays nil since SendMessageBlocking does not touch it.
 func stubClient(t *testing.T, bufSize int) (*Client, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Client{
-		id:       "stub",
-		ctx:      ctx,
-		cancel:   cancel,
-		outgoing: make(chan []byte, bufSize),
+		id:     "stub",
+		ctx:    ctx,
+		cancel: cancel,
+		out:    newOutQueue(bufSize),
 	}, cancel
 }
 
@@ -34,7 +34,7 @@ func TestSendMessageBlocking_SucceedsUnderCapacity(t *testing.T) {
 			t.Fatalf("send %d: %v", i, err)
 		}
 	}
-	if got := len(c.outgoing); got != 4 {
+	if got := c.out.len(); got != 4 {
 		t.Errorf("outgoing has %d messages, want 4", got)
 	}
 }
@@ -74,7 +74,7 @@ func TestSendMessageBlocking_BlocksThenUnblocks(t *testing.T) {
 
 	// Drain one slot; the blocked send must complete.
 	drainAt := time.Now()
-	<-c.outgoing
+	c.out.tryPop()
 
 	select {
 	case completedAt := <-sent:
@@ -133,7 +133,7 @@ func TestSendMessageBlocking_AlreadyCancelledFastPath(t *testing.T) {
 	if err := c.SendMessageBlocking([]interface{}{"EVENT", "x"}); !errors.Is(err, errClientGone) {
 		t.Fatalf("expected errClientGone, got %v", err)
 	}
-	if got := len(c.outgoing); got != 0 {
+	if got := c.out.len(); got != 0 {
 		t.Errorf("outgoing has %d messages, want 0 (no enqueue on already-cancelled)", got)
 	}
 }
@@ -159,15 +159,13 @@ func TestSendMessageBlocking_RegressionLargeBatch(t *testing.T) {
 	go func() {
 		defer close(drainerDone)
 		for {
-			select {
-			case <-c.outgoing:
-				mu.Lock()
-				received++
-				mu.Unlock()
-				time.Sleep(time.Millisecond) // pretend network latency
-			case <-c.ctx.Done():
+			if _, ok := c.out.pop(c.ctx); !ok {
 				return
 			}
+			mu.Lock()
+			received++
+			mu.Unlock()
+			time.Sleep(time.Millisecond) // pretend network latency
 		}
 	}()
 

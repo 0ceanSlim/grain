@@ -442,6 +442,18 @@ resource_limits:
 - Behavior: Forces GC when heap approaches limit
 - Tuning: Set to 60-80% of available memory
 
+#### What grain uses
+
+Measured on v0.9.0 with the bench's perf config, relay on 2 cores:
+
+| State | `docker stats` | Anonymous (heap, stacks, C) |
+| --- | --- | --- |
+| Fresh start, empty database | 11 MB | 7 MB |
+| 1,000 idle connections | 68 MB | 56 MB |
+| After 1M events stored and queried | 158 MB | 56 MB |
+
+An idle connection costs about 46 KB: 24 KB of heap (most of it the websocket library's read and write buffers) and two goroutine stacks. Past that, memory is mostly LMDB's map of `data.mdb`. Those are file pages the kernel shares and can drop under pressure, and they grow with how much of the database is being read, not with `heap_size_mb`.
+
 ### Authentication (NIP-42)
 
 Optional client authentication using Nostr's NIP-42 standard.

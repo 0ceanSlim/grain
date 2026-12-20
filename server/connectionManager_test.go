@@ -38,10 +38,10 @@ func TestRegisterConnectionDoesNotDeadlockUnderMemoryPressure(t *testing.T) {
 	// Pre-populate one client so removeOldestLocked has something to evict.
 	octx, ocancel := context.WithCancel(context.Background())
 	old := &Client{
-		id:       "old",
-		ctx:      octx,
-		cancel:   ocancel,
-		outgoing: make(chan []byte, clientOutgoingBuffer),
+		id:     "old",
+		ctx:    octx,
+		cancel: ocancel,
+		out:    newOutQueue(clientOutgoingBuffer),
 	}
 	connManager.mu.Lock()
 	connManager.connections[old] = time.Now().Add(-time.Hour)
@@ -49,10 +49,10 @@ func TestRegisterConnectionDoesNotDeadlockUnderMemoryPressure(t *testing.T) {
 
 	nctx, ncancel := context.WithCancel(context.Background())
 	newClient := &Client{
-		id:       "new",
-		ctx:      nctx,
-		cancel:   ncancel,
-		outgoing: make(chan []byte, clientOutgoingBuffer),
+		id:     "new",
+		ctx:    nctx,
+		cancel: ncancel,
+		out:    newOutQueue(clientOutgoingBuffer),
 	}
 
 	done := make(chan struct{})

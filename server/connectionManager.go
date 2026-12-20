@@ -33,6 +33,8 @@ var connManager = &ConnectionManager{
 // on cm.mu, and the relay went silent on WebSockets while HTTP kept
 // serving (it never touches cm).
 func (cm *ConnectionManager) RegisterConnection(client *Client) {
+	idleSweepOnce.Do(func() { go cm.sweepIdle(idleSweepInterval) })
+
 	cm.mu.Lock()
 
 	cm.connections[client] = time.Now()
@@ -46,6 +48,33 @@ func (cm *ConnectionManager) RegisterConnection(client *Client) {
 
 	if evict != nil {
 		evictClient(evict)
+	}
+}
+
+// idleSweepInterval is how often idle connections are looked for, so a
+// connection closes at most this long after its idle timeout passes.
+const idleSweepInterval = 30 * time.Second
+
+var idleSweepOnce sync.Once
+
+// sweepIdle closes connections idle past their timeout, forever. One
+// sweep for every connection replaces a goroutine and a ticker each
+// (#117).
+func (cm *ConnectionManager) sweepIdle(every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	var batch []*Client
+	for now := range ticker.C {
+		cm.mu.Lock()
+		batch = batch[:0]
+		for c := range cm.connections {
+			batch = append(batch, c)
+		}
+		cm.mu.Unlock()
+		for _, c := range batch {
+			c.closeIfIdle(now)
+		}
+		clear(batch)
 	}
 }
 

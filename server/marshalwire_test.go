@@ -16,7 +16,8 @@ func TestSendMessageBlocking_NoHTMLEscaping(t *testing.T) {
 	if err := c.SendMessageBlocking(msg); err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	got := string(<-c.outgoing)
+	frame, _ := c.out.tryPop()
+	got := string(frame)
 	if !strings.Contains(got, content) || strings.Contains(got, `\u00`) {
 		t.Fatalf("frame escapes HTML characters: %s", got)
 	}

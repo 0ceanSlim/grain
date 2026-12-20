@@ -42,15 +42,12 @@ type Client struct {
 	subCounter    uint64
 	rateLimiter   *config.RateLimiter
 
-	// Outbound message queue. The dedicated writeLoop goroutine drains
-	// this channel and is the ONLY thing that writes to ws. Callers
-	// enqueue via SendMessage and never block on the network — a slow
-	// or dead peer fills the buffer and gets disconnected via the
-	// slow-consumer path rather than freezing the broadcaster.
-	//
-	// Capacity 256 absorbs bursts (a few seconds of typical event flow)
-	// while still detecting truly stuck peers in bounded time.
-	outgoing chan []byte
+	// Outbound message queue, at most clientOutgoingBuffer messages. The
+	// dedicated writeLoop goroutine drains it and is the ONLY thing that
+	// writes to ws. Callers enqueue via SendMessage and never block on the
+	// network: a slow or dead peer fills the queue and gets disconnected
+	// via the slow-consumer path rather than freezing the broadcaster.
+	out *outQueue
 
 	// cork batches the write loop's frames into one syscall; nil when the
 	// connection didn't come through a corkListener.
@@ -60,6 +57,7 @@ type Client struct {
 	readTimeout  time.Duration // Per-message read timeout
 	writeTimeout time.Duration // Per-message write timeout
 	idleTimeout  time.Duration // Connection idle timeout
+	idleClosing  atomic.Bool   // set once the idle sweep starts closing it
 	lastActivity time.Time     // Last message activity
 
 	// Context for cancellation
@@ -203,7 +201,7 @@ func ClientHandler(ws *websocket.Conn) {
 		subscriptions: make(map[string]*subscription),
 		subSeq:        make(map[string]uint64),
 		rateLimiter:   config.NewClientRateLimiter(),
-		outgoing:      make(chan []byte, clientOutgoingBuffer),
+		out:           newOutQueue(clientOutgoingBuffer),
 		cork:          corkFrom(ws.Request().Context()),
 
 		// Configure timeouts from config
@@ -251,48 +249,32 @@ func ClientHandler(ws *websocket.Conn) {
 	handlers.SetChallengeForConnection(client, challenge)
 	client.SendMessage([]interface{}{"AUTH", challenge})
 
-	// Start idle timeout monitor if configured
-	if client.idleTimeout > 0 {
-		go client.monitorIdleTimeout()
-	}
-
 	// Start processing incoming messages
 	clientReader(client)
 }
 
-// monitorIdleTimeout checks for idle connections and closes them
-func (c *Client) monitorIdleTimeout() {
-	// Check every 1/4 of the idle timeout period
-	checkInterval := c.idleTimeout / 4
-	if checkInterval < 30*time.Second {
-		checkInterval = 30 * time.Second // Minimum check interval
+// closeIfIdle closes the connection if it has been idle past its idle
+// timeout, telling the client why. The connection manager's sweep calls
+// it for every connection.
+func (c *Client) closeIfIdle(now time.Time) {
+	if c.idleTimeout <= 0 || c.ctx.Err() != nil {
+		return
 	}
-
-	ticker := time.NewTicker(checkInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-		case <-ticker.C:
-			c.mu.RLock()
-			idle := time.Since(c.lastActivity)
-			c.mu.RUnlock()
-
-			if idle > c.idleTimeout {
-				log.RelayClient().Info("Closing idle connection",
-					"client_id", c.id,
-					"idle_duration_sec", int(idle.Seconds()),
-					"idle_timeout_sec", int(c.idleTimeout.Seconds()))
-
-				// Send notice before closing (best effort, no timeout)
-				c.sendNoticeNoTimeout("Connection closed due to inactivity")
-				c.CloseClient()
-				return
-			}
-		}
+	c.mu.RLock()
+	idle := now.Sub(c.lastActivity)
+	c.mu.RUnlock()
+	if idle <= c.idleTimeout || !c.idleClosing.CompareAndSwap(false, true) {
+		return
 	}
+	log.RelayClient().Info("Closing idle connection",
+		"client_id", c.id,
+		"idle_duration_sec", int(idle.Seconds()),
+		"idle_timeout_sec", int(c.idleTimeout.Seconds()))
+	go func() {
+		// Best effort notice, then close.
+		c.sendNoticeNoTimeout("Connection closed due to inactivity")
+		c.CloseClient()
+	}()
 }
 
 // updateActivity updates the last activity timestamp
@@ -342,12 +324,7 @@ func (c *Client) SendMessage(msg interface{}) {
 		return
 	}
 
-	select {
-	case c.outgoing <- jsonMsg:
-		// Enqueued. The writer goroutine will deliver it.
-	case <-c.ctx.Done():
-		return
-	default:
+	if !c.out.tryPush(jsonMsg) {
 		// Buffer full = slow consumer. Close the connection so we stop
 		// trying to deliver to a peer that can't keep up. Done in a
 		// goroutine to avoid any chance of deadlock with a caller that
@@ -406,12 +383,10 @@ func (c *Client) SendMessageBlocking(msg interface{}) error {
 	// (the only way the channel never drains). Keeping the guard would
 	// just shadow a real construction bug behind a benign-looking
 	// "client gone" error.
-	select {
-	case c.outgoing <- jsonMsg:
-		return nil
-	case <-c.ctx.Done():
+	if c.out.push(c.ctx, jsonMsg) != nil {
 		return errClientGone
 	}
+	return nil
 }
 
 // SendRawBlocking enqueues an already-encoded message with the same
@@ -423,16 +398,14 @@ func (c *Client) SendRawBlocking(frame []byte) error {
 		return errClientGone
 	default:
 	}
-	select {
-	case c.outgoing <- frame:
-		return nil
-	case <-c.ctx.Done():
+	if c.out.push(c.ctx, frame) != nil {
 		return errClientGone
 	}
+	return nil
 }
 
 // writeLoop is the only goroutine that writes to c.ws. It drains the
-// outgoing channel, applies the per-message write deadline, and exits
+// outbound queue, applies the per-message write deadline, and exits
 // when the context is cancelled. Centralising writes removes the need
 // for a write mutex and removes the deadlock surface that froze the
 // broadcaster when a single peer stalled.
@@ -445,25 +418,21 @@ func (c *Client) writeLoop() {
 	}()
 
 	for {
-		select {
-		case <-c.ctx.Done():
+		jsonMsg, ok := c.out.pop(c.ctx)
+		if !ok {
 			return
-		case jsonMsg, ok := <-c.outgoing:
-			if !ok {
-				return
-			}
-			sent, err := c.writeBatch(jsonMsg)
-			if err != nil {
-				// The write already logged + marked disconnected; trigger
-				// full close and exit.
-				go c.CloseClient()
-				return
-			}
-			// Update stats only on successful delivery.
-			c.updateActivity()
-			atomic.AddInt64(&c.messagesSent, int64(sent))
-			atomic.AddInt64(&totalMessagesSent, int64(sent))
 		}
+		sent, err := c.writeBatch(jsonMsg)
+		if err != nil {
+			// The write already logged + marked disconnected; trigger
+			// full close and exit.
+			go c.CloseClient()
+			return
+		}
+		// Update stats only on successful delivery.
+		c.updateActivity()
+		atomic.AddInt64(&c.messagesSent, int64(sent))
+		atomic.AddInt64(&totalMessagesSent, int64(sent))
 	}
 }
 
@@ -486,16 +455,12 @@ func (c *Client) writeBatch(first []byte) (int, error) {
 	}
 drain:
 	for err == nil && sent < writeBatchMax {
-		select {
-		case msg, ok := <-c.outgoing:
-			if !ok {
-				break drain
-			}
-			if err = c.writeOne(msg); err == nil {
-				sent++
-			}
-		default:
+		msg, ok := c.out.tryPop()
+		if !ok {
 			break drain
+		}
+		if err = c.writeOne(msg); err == nil {
+			sent++
 		}
 	}
 	if ferr := c.uncork(); err == nil {
