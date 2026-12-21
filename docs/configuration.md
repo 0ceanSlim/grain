@@ -34,6 +34,7 @@ Comprehensive documentation for configuring your GRAIN relay server.
       - [Use Cases](#use-cases)
     - [Backup Relay](#backup-relay)
       - [Backup Strategy](#backup-strategy)
+    - [User Sync](#user-sync)
     - [Event Purging](#event-purging)
       - [Purge Categories](#purge-categories)
     - [Event Time Constraints](#event-time-constraints)
@@ -111,6 +112,18 @@ GRAIN automatically creates default configuration files on first run:
 
 These are created from the example configs in the docs which are embedded into the binary now, so if the configs don't exist and grain tries to run it will create the example configs that are missing using the embedded example configs from the docs directory.
 
+### Editing From the Admin Page
+
+The owner's `/admin` page edits every section of these files. A save writes the file. When it takes effect depends on the section:
+
+- **Now:** whitelist, blacklist, auth and event time constraints. The relay reads them on every event.
+- **Partly now:** rate limits apply to new connections and the purge's rules to its next run. Their schedules and existing connections wait for Apply.
+- **On Apply:** everything else. Apply restarts the relay. Sections saved since the last start show as pending, and stay pending across a page reload.
+
+Whitelist and blacklist saves send the lists as they were when the page loaded, so the relay merges your edits with anything added elsewhere since (another tab, a NIP-86 call, a hand edit) instead of replacing it.
+
+`NDB_PATH`, `SERVER_PORT` and `LOG_LEVEL` override `database.path`, `server.port` and `logging.level`. The admin page shows the file's value with a note, and a save keeps the file's value rather than writing the environment's into it.
+
 ---
 
 ## Server Configuration (`config.yml`)
@@ -151,14 +164,14 @@ logging:
 **Structured Logging (`structure: true`)**
 
 - Output: JSON format for machine parsing
-- File: `debug.log.json`
+- File: `debug.json` (the `file` base name plus `.json`)
 - Benefits: Searchable, parseable by log aggregators
 - Use case: Production environments with log analysis tools
 
 **Pretty Logging (`structure: false`)**
 
 - Output: Human-readable format
-- File: `debug.log`
+- File: `debug.log` (the `file` base name plus `.log`)
 - Benefits: Easy to read, better for development
 - Use case: Development and simple deployments
 
@@ -178,6 +191,7 @@ Available components for `suppress_components`:
 | `db-query`            | nostrdb reads (query, search, count) | ✅ Can be very verbose      |
 | `db-store`            | nostrdb writes + deletes      | ✅ High frequency           |
 | `db-purge`            | Event purging + expiration    | ❌ Keep for maintenance     |
+| `user-sync`           | User sync runs (pull and push) | ❌ Keep, low volume        |
 | **Event Processing**  |                               |                             |
 | `event-handler`       | Event processing coordination | ❌ Keep for monitoring      |
 | `event-validation`    | Event signature validation    | ❌ Keep for security        |
@@ -497,6 +511,29 @@ backup_relay:
 - **Asynchronous** - Doesn't block main event processing
 - **Best effort** - Failures don't affect primary operation
 - **Event forwarding** - All successfully stored events are forwarded
+
+### User Sync
+
+Keeps users' history on this relay by pulling their events from their outbox relays (the write relays in their kind 10002 list) with NIP-77 negentropy. Relays without NIP-77 get a plain REQ instead. Off by default.
+
+```yaml
+user_sync:
+  enabled: false
+  public_users: nip05 # Empty whitelist only: "nip05" or "anyone"
+  push: false # Also send outbox relays the user's events they lack
+  kinds: [] # Only these kinds. Empty means every kind.
+  since_days: 0 # Only the last N days. 0 means all history.
+  max_events_per_user: 100000 # Cap on what one sync compares per user
+  interval_hours: 6 # How often each user is synced again
+```
+
+**Who syncs.** If the whitelist holds any pubkeys (pubkeys, npubs or domain members), only those users sync, whether or not the whitelist is enforced. The whitelist doubles as the list of users this relay looks after. With an empty whitelist, authors who post here sync: those with a valid NIP-05 by default, or anyone with `public_users: anyone`. Anyone means any author can make the relay fetch and store their history, so use it with care. Public relays track at most 10,000 such authors.
+
+**When.** A new user syncs within a minute of being added or first posting, then every `interval_hours`.
+
+**What.** Synced events go through the same checks as a client's events (signature, time constraints, blacklist, size limits), then are stored. With event purge on, events older than its keep interval aren't fetched, so sync and purge don't fight. Profiles and relay lists are still fetched when the purge keeps replaceable events.
+
+**Push.** With `push: true` the relay also sends a user's outbox relays the events of theirs it has and they lack. It paces itself and backs off when a relay rate-limits it.
 
 ### Event Purging
 

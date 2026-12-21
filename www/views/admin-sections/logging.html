@@ -37,6 +37,11 @@
       value="{{.File}}"
       class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
     />
+    <span class="text-xs text-text-secondary">
+      Base name without an extension: the relay adds
+      <span class="font-mono">.log</span>, or <span class="font-mono">.json</span>
+      with structured logs.
+    </span>
   </label>
 
   <label class="flex flex-col gap-1 text-sm">
@@ -49,6 +54,7 @@
       value="{{.MaxSizeMB}}"
       class="px-3 py-2 rounded bg-surface-elevated border border-border text-text"
     />
+    <span class="text-xs text-text-secondary">0 uses the default (10).</span>
   </label>
 
   <label class="flex flex-col gap-1 text-sm">
@@ -61,6 +67,7 @@
       value="{{.CheckIntervalMin}}"
       class="px-3 py-2 rounded bg-surface-elevated border border-border text-text"
     />
+    <span class="text-xs text-text-secondary">0 uses the default (5).</span>
   </label>
 
   <label class="flex flex-col gap-1 text-sm">
@@ -69,10 +76,11 @@
       type="number"
       name="backup_count"
       data-shape="number"
-      min="0"
+      min="1"
       value="{{.BackupCount}}"
       class="px-3 py-2 rounded bg-surface-elevated border border-border text-text"
     />
+    <span class="text-xs text-text-secondary">Rotated files kept. 0 uses the default (2).</span>
   </label>
 
   <div class="flex flex-col gap-3 sm:col-span-1">

@@ -32,10 +32,10 @@
     <span class="flex-1">
       <span class="block text-sm font-medium text-text">Enforce</span>
       <span class="block mt-1 text-xs text-text-secondary">
-        When on, events authored by listed pubkeys / containing banned
-        words / from blocked IPs are rejected at ingest. When off the
-        rules are still tracked but not applied — useful when staging
-        a policy you're not ready to enforce yet.
+        When on, events from banned pubkeys or containing banned words
+        are rejected at ingest. When off those rules are kept but not
+        applied, useful when staging a policy. Blocked IPs are refused
+        either way.
       </span>
     </span>
   </label>
@@ -44,15 +44,14 @@
   <fieldset class="p-3 rounded bg-surface-elevated">
     <legend class="px-2 text-sm font-medium text-text">Word bans</legend>
     <p class="mt-1 mb-3 text-xs text-text-secondary">
-      Substring match against event content. Words in
-      <strong>permanent</strong> always block. Words in
-      <strong>temp</strong> count toward the per-pubkey accumulator;
-      once an author trips the threshold they're escalated to a
-      time-boxed pubkey ban.
+      Case-insensitive substring match against event content. A
+      <strong>permanent</strong> word bans the author's pubkey for good.
+      A <strong>temp</strong> word gives the author a temp ban each time;
+      past the limit below, the ban becomes permanent.
     </p>
 
     <div class="grid gap-4 sm:grid-cols-2">
-      <div data-list="permanent_ban_words" data-list-shape="domain" class="flex flex-col gap-2">
+      <div data-list="permanent_ban_words" data-list-shape="word" class="flex flex-col gap-2">
         <span class="text-sm font-medium text-text-secondary">Permanent ban words</span>
         <div class="flex gap-2">
           <input type="text" data-list-input placeholder="word or phrase"
@@ -71,7 +70,7 @@
         </div>
       </div>
 
-      <div data-list="temp_ban_words" data-list-shape="domain" class="flex flex-col gap-2">
+      <div data-list="temp_ban_words" data-list-shape="word" class="flex flex-col gap-2">
         <span class="text-sm font-medium text-text-secondary">Temp ban words</span>
         <div class="flex gap-2">
           <input type="text" data-list-input placeholder="word or phrase"
@@ -97,8 +96,8 @@
         <input type="number" name="max_temp_bans" data-shape="number" min="0" step="1" value="{{.MaxTempBans}}"
           class="px-3 py-2 rounded bg-surface border border-border text-text font-mono" />
         <span class="text-xs text-text-secondary">
-          Number of temp-word hits an author can accumulate before they're
-          escalated to a temp pubkey ban.
+          Temp bans an author can collect before the next one is permanent.
+          0 makes the first temp-word hit permanent.
         </span>
       </label>
       <label class="flex flex-col gap-1 text-sm">
@@ -299,7 +298,9 @@
       part of the section's Save. Each Add or Remove is its own
       signed NIP-86 call. Accepts a single IP
       (<span class="font-mono">203.0.113.5</span>) or a CIDR
-      (<span class="font-mono">203.0.113.0/24</span>).
+      (<span class="font-mono">203.0.113.0/24</span>). The list also shows
+      addresses banned automatically for rate-limit abuse; removing one
+      lifts that ban too.
     </p>
 
     <div class="flex gap-2 mb-3">

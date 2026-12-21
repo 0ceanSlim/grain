@@ -243,9 +243,10 @@
       <span class="flex-1">
         <span class="block text-sm font-medium text-text">Enforce</span>
         <span class="block mt-1 text-xs text-text-secondary">
-          When on, grain periodically resolves the NIP-05 list for each
-          domain and treats every member as whitelisted. Combine with
-          Pubkey whitelist Enforce for full coverage.
+          When on, only whitelisted authors can post, the same gate as
+          Pubkey whitelist Enforce: either switch turns it on. Members of
+          these domains' NIP-05 lists count as whitelisted whether or not
+          this is on (for purge protection and user sync).
         </span>
       </span>
     </label>

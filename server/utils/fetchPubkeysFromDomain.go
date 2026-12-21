@@ -179,3 +179,41 @@ func fetchDomainBoth(domain string) ([]string, map[string]string, error) {
 
 	return pubkeys, names, nil
 }
+
+// VerifyNIP05 reports whether identifier ("name@domain", or a bare domain
+// for "_@domain") maps to pubkey in the domain's nostr.json.
+func VerifyNIP05(identifier, pubkey string) (bool, error) {
+	name, domain, ok := strings.Cut(strings.TrimSpace(identifier), "@")
+	if !ok {
+		name, domain = "_", name
+	}
+	name = strings.ToLower(name)
+	domain = strings.ToLower(domain)
+	if name == "" || !ValidDomain(domain) {
+		return false, fmt.Errorf("not a NIP-05 identifier: %q", identifier)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return false, fmt.Errorf("not a NIP-05 name: %q", name)
+		}
+	}
+	resp, err := nostrJSONClient.Get(fmt.Sprintf("https://%s/.well-known/nostr.json?name=%s", domain, name))
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var doc NostrJSON
+	if err := json.NewDecoder(io.LimitReader(resp.Body, nostrJSONMaxBytes)).Decode(&doc); err != nil {
+		return false, err
+	}
+	for n, pk := range doc.Names {
+		if strings.ToLower(n) == name {
+			return strings.EqualFold(pk, pubkey), nil
+		}
+	}
+	return false, nil
+}

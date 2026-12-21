@@ -41,9 +41,12 @@ func CheckBlacklistCached(pubkey, eventContent string) (bool, string) {
 		return true, "blocked: pubkey is temporarily blacklisted"
 	}
 
+	// Word lists match case-insensitively, as the docs promise.
+	content := strings.ToLower(eventContent)
+
 	// Check for permanent ban based on content (wordlist)
 	for _, word := range blacklistConfig.PermanentBanWords {
-		if strings.Contains(eventContent, word) {
+		if containsWord(content, word) {
 			err := AddToPermanentBlacklist(pubkey)
 			if err != nil {
 				log.Config().Error("Failed to add pubkey to permanent blacklist",
@@ -73,7 +76,7 @@ func CheckBlacklistCached(pubkey, eventContent string) (bool, string) {
 
 	// Check for temporary ban based on content (wordlist)
 	for _, word := range blacklistConfig.TempBanWords {
-		if strings.Contains(eventContent, word) {
+		if containsWord(content, word) {
 			err := AddToTemporaryBlacklist(pubkey, *blacklistConfig)
 			if err != nil {
 				log.Config().Error("Failed to add pubkey to temporary blacklist",
@@ -359,13 +362,21 @@ func RemoveFromPermanentBlacklist(pubkey string) error {
 // always written blacklist.yml; this commit extends it to also
 // write the IP scalars to config.yml so the admin dashboard's
 // "Save" affordance covers the full operator-tunable surface.
-func UpdateBlacklistConfig(cfg cfgType.BlacklistConfig) error {
+//
+// base is the form's starting point, when the caller has it: list edits
+// are then merged onto the current lists, so entries added since the page
+// loaded (another client, a word-ban escalation) survive the save.
+func UpdateBlacklistConfig(cfg cfgType.BlacklistConfig, base *cfgType.BlacklistConfig) error {
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
 
 	current := GetBlacklistConfig()
 	if current == nil {
 		return fmt.Errorf("blacklist configuration is not loaded")
+	}
+	cfg, err := prepareBlacklist(cfg, base, *current)
+	if err != nil {
+		return err
 	}
 	// Preserve the IP LIST — its source of truth is config.yml plus
 	// the temp-ban tracker, both managed via blockip / unblockip.
@@ -404,7 +415,13 @@ func UpdateBlacklistConfig(cfg cfgType.BlacklistConfig) error {
 // blacklist already does. This is package-private so accidental
 // outside callers don't sneak past the lock.
 func saveBlacklistConfig(blacklistConfig cfgType.BlacklistConfig) error {
-	data, err := yaml.Marshal(blacklistConfig)
+	// The IP fields live in config.yml; leave them out of this file.
+	onDisk := blacklistConfig
+	onDisk.PermanentBlockedIPs = nil
+	onDisk.IPMaxTempBans = 0
+	onDisk.IPTempBanDuration = 0
+	onDisk.IPRateViolationThreshold = 0
+	data, err := yaml.Marshal(onDisk)
 	if err != nil {
 		return fmt.Errorf("failed to marshal blacklist config: %v", err)
 	}
@@ -749,4 +766,11 @@ func firstTagValue(tags [][]string, name string) string {
 		}
 	}
 	return ""
+}
+
+// containsWord reports whether lowered content holds word, ignoring case.
+// A blank word matches nothing (it would otherwise ban every author).
+func containsWord(content, word string) bool {
+	word = strings.ToLower(strings.TrimSpace(word))
+	return word != "" && strings.Contains(content, word)
 }

@@ -156,6 +156,22 @@ func LoadIPBlocklist(cfg cfgType.BlacklistConfig) {
 		"total_permanent", count)
 }
 
+// rebuildPermanentPrefixes refreshes the permanent list after an admin
+// block or unblock. Unlike LoadIPBlocklist it keeps the temp bans and
+// violation counts, which an edit to the permanent list shouldn't reset.
+func rebuildPermanentPrefixes(cfg cfgType.BlacklistConfig) {
+	adminPrefixes := ParsePermanentIPPrefixes(cfg.PermanentBlockedIPs)
+	ipMu.Lock()
+	defer ipMu.Unlock()
+	merged := adminPrefixes
+	for _, e := range sidecarPermanent {
+		if p, err := parseIPOrCIDR(e.Prefix); err == nil {
+			merged = append(merged, p)
+		}
+	}
+	permanentPrefixes = merged
+}
+
 // AddAdminBlockedIP adds an IP or CIDR to config.yml's
 // blacklist.permanent_blocked_ips — the admin-curated source —
 // distinct from the auto-escalation path which writes to the
@@ -210,14 +226,15 @@ func AddAdminBlockedIP(ipOrCIDR string) error {
 	}
 	// Rebuild the in-memory permanentPrefixes so the new entry
 	// is enforced immediately, without waiting for a reload.
-	LoadIPBlocklist(sc.Blacklist)
+	rebuildPermanentPrefixes(sc.Blacklist)
 	return nil
 }
 
-// RemoveAdminBlockedIP removes a matching prefix from
-// config.yml's blacklist.permanent_blocked_ips. Does NOT touch the
-// sidecar (auto-escalated bans) — those have their own lifecycle.
-// Idempotent.
+// RemoveAdminBlockedIP removes a matching prefix from config.yml's
+// blacklist.permanent_blocked_ips and from the auto-ban sidecar
+// (ip_bans.json), and lifts any temp ban on that address, so an unblock
+// from the dashboard's merged list always takes. Returns an error when the
+// address wasn't blocked anywhere.
 func RemoveAdminBlockedIP(ipOrCIDR string) error {
 	prefix, err := parseIPOrCIDR(ipOrCIDR)
 	if err != nil {
@@ -240,18 +257,23 @@ func RemoveAdminBlockedIP(ipOrCIDR string) error {
 		}
 	}
 
-	if len(kept) == len(orig) {
-		log.Config().Info("IP not in admin blocklist, no-op", "ip", ipOrCIDR)
-		return nil
-	}
-
-	sc.Blacklist.PermanentBlockedIPs = kept
-	log.Config().Info("Removed admin-blocked IP", "ip", ipOrCIDR)
-
-	if err := saveServerConfig(*sc); err != nil {
+	removedAdmin := len(kept) != len(orig)
+	removedAuto, err := removeSidecarIP(prefix)
+	if err != nil {
 		return err
 	}
-	LoadIPBlocklist(sc.Blacklist)
+	if !removedAdmin && !removedAuto {
+		return fmt.Errorf("%s is not blocked", ipOrCIDR)
+	}
+
+	if removedAdmin {
+		sc.Blacklist.PermanentBlockedIPs = kept
+		if err := saveServerConfig(*sc); err != nil {
+			return err
+		}
+	}
+	log.Config().Info("Removed blocked IP", "ip", ipOrCIDR, "admin_list", removedAdmin, "auto_ban", removedAuto)
+	rebuildPermanentPrefixes(sc.Blacklist)
 	return nil
 }
 
@@ -480,4 +502,32 @@ func ResetIPBlocklistForTest() {
 	sidecarPermanent = nil
 	ipViolations = make(map[string]int)
 	ipTempBans = make(map[string]*ipTempBanEntry)
+}
+
+// removeSidecarIP drops prefix from the auto-ban sidecar and clears that
+// address's temp ban and violation count, reporting whether the sidecar
+// held it.
+func removeSidecarIP(prefix netip.Prefix) (bool, error) {
+	ipMu.Lock()
+	defer ipMu.Unlock()
+	if prefix.IsSingleIP() {
+		host := prefix.Addr().String()
+		delete(ipTempBans, host)
+		delete(ipViolations, host)
+	}
+	kept := make([]ipPermanentEntry, 0, len(sidecarPermanent))
+	for _, e := range sidecarPermanent {
+		if p, err := parseIPOrCIDR(e.Prefix); err == nil && p == prefix {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if len(kept) == len(sidecarPermanent) {
+		return false, nil
+	}
+	if err := writeIPSidecar(kept); err != nil {
+		return false, fmt.Errorf("write ip_bans.json: %w", err)
+	}
+	sidecarPermanent = kept
+	return true, nil
 }

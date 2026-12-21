@@ -75,6 +75,7 @@ type OKResult struct {
 type MessageRouter struct {
 	subscriptions map[string]*Subscription
 	okWaiters     map[string]chan OKResult // event id -> waiter (set during a publish)
+	negSessions   map[string]chan NegReply // NIP-77 session id -> replies
 	mu            sync.RWMutex
 
 	// NIP-42: per-relay AUTH state observed this session (the latest challenge a
@@ -700,6 +701,17 @@ func (rc *RelayConnection) processMessage(message string) error {
 				clog().Debug("Received AUTH challenge", "relay", rc.URL)
 				rc.messageRouter.RouteAuth(rc.URL, challenge, rc)
 			}
+		}
+	case "NEG-MSG", "NEG-ERR":
+		// NIP-77: ["NEG-MSG", <id>, <hex>] / ["NEG-ERR", <id>, <reason>]
+		if len(messageArray) >= 3 {
+			id, _ := messageArray[1].(string)
+			body, _ := messageArray[2].(string)
+			r := NegReply{Msg: body}
+			if messageType == "NEG-ERR" {
+				r = NegReply{Err: body}
+			}
+			rc.messageRouter.routeNeg(id, r)
 		}
 	default:
 		clog().Debug("Unknown message type", "relay", rc.URL, "type", messageType)

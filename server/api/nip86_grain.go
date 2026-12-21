@@ -52,11 +52,28 @@ func paramJSON(params []any, i int, dst any) error {
 // updateResult is the canonical staged-update response. The
 // dashboard reads `restart_pending` and surfaces an "Apply changes"
 // affordance until grain_reloadconfig is called.
-func updateResult() map[string]any {
+//
+// section is the admin dashboard section the update belongs to; it is
+// marked pending until the next restart. Sections whose settings are read
+// live (whitelist, blacklist, auth, time constraints) aren't marked and
+// report restart_pending false.
+func updateResult(section string) map[string]any {
+	live := liveSections[section]
+	if !live {
+		config.MarkPending(section)
+	}
 	return map[string]any{
 		"ok":              true,
-		"restart_pending": true,
+		"restart_pending": !live,
 	}
+}
+
+// liveSections take effect on save; see client/admin.go sectionApplies.
+var liveSections = map[string]bool{
+	"whitelist":              true,
+	"blacklist":              true,
+	"auth":                   true,
+	"event_time_constraints": true,
 }
 
 // ─── server / rate_limit / event_purge / logging / auth / etc. ───
@@ -70,7 +87,7 @@ func runUpdateServer(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateserver", "signer", signer)
-	return updateResult(), ""
+	return updateResult("server"), ""
 }
 
 func runUpdateRateLimit(params []any, signer string) (any, string) {
@@ -82,7 +99,7 @@ func runUpdateRateLimit(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateratelimit", "signer", signer)
-	return updateResult(), ""
+	return updateResult("rate_limit"), ""
 }
 
 func runUpdateEventPurge(params []any, signer string) (any, string) {
@@ -94,7 +111,7 @@ func runUpdateEventPurge(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateeventpurge", "signer", signer)
-	return updateResult(), ""
+	return updateResult("event_purge"), ""
 }
 
 func runUpdateLogging(params []any, signer string) (any, string) {
@@ -106,7 +123,7 @@ func runUpdateLogging(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updatelogging", "signer", signer)
-	return updateResult(), ""
+	return updateResult("logging"), ""
 }
 
 func runUpdateAuth(params []any, signer string) (any, string) {
@@ -118,7 +135,7 @@ func runUpdateAuth(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateauth", "signer", signer)
-	return updateResult(), ""
+	return updateResult("auth"), ""
 }
 
 func runUpdateBackupRelay(params []any, signer string) (any, string) {
@@ -130,7 +147,7 @@ func runUpdateBackupRelay(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updatebackuprelay", "signer", signer, "enabled", br.Enabled)
-	return updateResult(), ""
+	return updateResult("backup_relay"), ""
 }
 
 func runUpdateClient(params []any, signer string) (any, string) {
@@ -142,7 +159,7 @@ func runUpdateClient(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateclient", "signer", signer, "client_tag", cc.ClientTag.Enabled)
-	return updateResult(), ""
+	return updateResult("client"), ""
 }
 
 func runUpdateResourceLimits(params []any, signer string) (any, string) {
@@ -154,7 +171,7 @@ func runUpdateResourceLimits(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateresourcelimits", "signer", signer)
-	return updateResult(), ""
+	return updateResult("resource_limits"), ""
 }
 
 func runUpdateEventTimeConstraints(params []any, signer string) (any, string) {
@@ -166,7 +183,7 @@ func runUpdateEventTimeConstraints(params []any, signer string) (any, string) {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateeventtimeconstraints", "signer", signer)
-	return updateResult(), ""
+	return updateResult("event_time_constraints"), ""
 }
 
 func runUpdateWhitelistConfig(params []any, signer string) (any, string) {
@@ -174,7 +191,16 @@ func runUpdateWhitelistConfig(params []any, signer string) (any, string) {
 	if err := paramJSON(params, 0, &wl); err != nil {
 		return nil, err.Error()
 	}
-	if err := config.UpdateWhitelistConfig(wl); err != nil {
+	// params[1], when sent, is the form as the page loaded it, so list
+	// edits merge onto the current lists instead of replacing them.
+	var base *cfgType.WhitelistConfig
+	if len(params) > 1 && params[1] != nil {
+		base = new(cfgType.WhitelistConfig)
+		if err := paramJSON(params, 1, base); err != nil {
+			return nil, err.Error()
+		}
+	}
+	if err := config.UpdateWhitelistConfig(wl, base); err != nil {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updatewhitelistconfig", "signer", signer)
@@ -183,7 +209,7 @@ func runUpdateWhitelistConfig(params []any, signer string) (any, string) {
 	// validation, so it's already live too. Still report
 	// restart_pending so the dashboard surfaces "click Apply for a
 	// clean state" if the operator wants it.
-	return updateResult(), ""
+	return updateResult("whitelist"), ""
 }
 
 func runUpdateBlacklistConfig(params []any, signer string) (any, string) {
@@ -191,11 +217,18 @@ func runUpdateBlacklistConfig(params []any, signer string) (any, string) {
 	if err := paramJSON(params, 0, &bl); err != nil {
 		return nil, err.Error()
 	}
-	if err := config.UpdateBlacklistConfig(bl); err != nil {
+	var base *cfgType.BlacklistConfig
+	if len(params) > 1 && params[1] != nil {
+		base = new(cfgType.BlacklistConfig)
+		if err := paramJSON(params, 1, base); err != nil {
+			return nil, err.Error()
+		}
+	}
+	if err := config.UpdateBlacklistConfig(bl, base); err != nil {
 		return nil, err.Error()
 	}
 	log.RelayAPI().Info("NIP-86 grain_updateblacklistconfig", "signer", signer)
-	return updateResult(), ""
+	return updateResult("blacklist"), ""
 }
 
 // ─── operational ─────────────────────────────────────────────────
@@ -258,4 +291,28 @@ func runGetBlacklistConfig() (any, string) {
 		out.IPRateViolationThreshold = sc.Blacklist.IPRateViolationThreshold
 	}
 	return out, ""
+}
+
+func runUpdateUserSync(params []any, signer string) (any, string) {
+	var us cfgType.UserSyncConfig
+	if err := paramJSON(params, 0, &us); err != nil {
+		return nil, err.Error()
+	}
+	if err := config.UpdateUserSyncConfig(us); err != nil {
+		return nil, err.Error()
+	}
+	log.RelayAPI().Info("NIP-86 grain_updateusersync", "signer", signer, "enabled", us.Enabled)
+	return updateResult("user_sync"), ""
+}
+
+func runUpdateDatabase(params []any, signer string) (any, string) {
+	var db cfgType.DatabaseConfig
+	if err := paramJSON(params, 0, &db); err != nil {
+		return nil, err.Error()
+	}
+	if err := config.UpdateDatabaseConfig(db); err != nil {
+		return nil, err.Error()
+	}
+	log.RelayAPI().Info("NIP-86 grain_updatedatabase", "signer", signer)
+	return updateResult("database"), ""
 }

@@ -29,6 +29,9 @@
       class="rounded-lg border border-border-strong bg-surface"
       data-section="{{.ID}}"
       data-method="{{.Method}}"
+      data-applies="{{if .Applies}}{{.Applies}}{{else}}restart{{end}}"
+      {{if .Pending}}data-pending{{end}}
+      {{if or (eq .ID "whitelist") (eq .ID "blacklist")}}data-merge-lists{{end}}
       {{if eq .ID "ops"}}open{{end}}
     >
       <summary class="flex items-center gap-3 px-4 py-3 cursor-pointer select-none">
@@ -42,13 +45,25 @@
           data-role="unsaved-badge"
         >● unsaved</span>
         <span
-          class="hidden ml-auto text-xs px-2 py-0.5 rounded bg-danger-dim text-danger"
+          class="{{if not .Pending}}hidden {{end}}ml-auto text-xs px-2 py-0.5 rounded bg-danger-dim text-danger"
           data-role="pending-badge"
+          title="Saved, waiting for Apply to restart the relay"
         >pending</span>
       </summary>
       <div class="px-4 pb-4 border-t border-border">
+        {{if .EnvNote}}
+        <div class="mt-3 p-3 rounded border border-warning bg-warning-dim text-warning text-sm">
+          An environment variable overrides this section: {{.EnvNote}}.
+          The form shows the file's value, which is what Save writes; the
+          relay keeps running with the environment's until it's unset.
+        </div>
+        {{end}}
         {{if eq .ID "logging"}}
           {{template "admin-logging" .Config}}
+        {{else if eq .ID "database"}}
+          {{template "admin-database" .Config}}
+        {{else if eq .ID "user_sync"}}
+          {{template "admin-user_sync" .Config}}
         {{else if eq .ID "auth"}}
           {{template "admin-auth" .Config}}
         {{else if eq .ID "event_purge"}}

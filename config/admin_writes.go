@@ -43,6 +43,7 @@ import (
 	"time"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
+	"github.com/0ceanslim/grain/server/utils"
 	"github.com/0ceanslim/grain/server/utils/log"
 
 	"gopkg.in/yaml.v3"
@@ -109,6 +110,15 @@ var ConfigMu sync.Mutex
 // success (atomic write with bind-mount fallback handled by
 // AtomicWriteFile).
 func saveServerConfig(cfg cfgType.ServerConfig) error {
+	cfg = withFileValues(cfg)
+	// config.yml's blacklist: section holds only the IP fields; the rest
+	// of the type lives in blacklist.yml.
+	cfg.Blacklist = cfgType.BlacklistConfig{
+		PermanentBlockedIPs:      cfg.Blacklist.PermanentBlockedIPs,
+		IPMaxTempBans:            cfg.Blacklist.IPMaxTempBans,
+		IPTempBanDuration:        cfg.Blacklist.IPTempBanDuration,
+		IPRateViolationThreshold: cfg.Blacklist.IPRateViolationThreshold,
+	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
@@ -127,6 +137,9 @@ func saveServerConfig(cfg cfgType.ServerConfig) error {
 // next reload (grain_reloadconfig); reads of cfg via GetConfig()
 // see the new section immediately.
 func UpdateRateLimitConfig(rl cfgType.RateLimitConfig) error {
+	if err := ValidateRateLimit(rl); err != nil {
+		return err
+	}
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
 	c := GetConfig()
@@ -339,8 +352,8 @@ func UpdateServerConfig(srv cfgType.ServerSettings) error {
 	if srv.Port == "" {
 		return fmt.Errorf("port must be set (e.g. \":8181\")")
 	}
-	if !strings.Contains(srv.Port, ":") {
-		return fmt.Errorf("port must include \":\" (e.g. \":8181\" or \"0.0.0.0:8181\"), got %q", srv.Port)
+	if err := ValidateListenAddr(srv.Port); err != nil {
+		return fmt.Errorf("port: %w", err)
 	}
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
@@ -348,9 +361,11 @@ func UpdateServerConfig(srv cfgType.ServerSettings) error {
 	if c == nil {
 		return fmt.Errorf("config not loaded")
 	}
-	// Fields the admin form doesn't carry keep their config.yml values.
-	if srv.TrustedProxies == nil {
-		srv.TrustedProxies = c.Server.TrustedProxies
+	// trusted_proxies travels with the form: null means the default
+	// ranges, [] means trust no proxy. A zero max_filters_per_req keeps
+	// the current value.
+	if _, perr := utils.ParseTrustedProxies(srv.TrustedProxies); perr != nil {
+		return fmt.Errorf("trusted_proxies: %w", perr)
 	}
 	if srv.MaxFiltersPerReq == 0 {
 		srv.MaxFiltersPerReq = c.Server.MaxFiltersPerReq
@@ -406,4 +421,53 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		return nil
 	}
 	return nil
+}
+
+// UpdateUserSyncConfig stages user_sync. The syncer reads it at start,
+// so it applies on the next reload.
+func UpdateUserSyncConfig(us cfgType.UserSyncConfig) error {
+	if us.PublicUsers == "" {
+		us.PublicUsers = cfgType.UserSyncPublicNIP05
+	}
+	if err := ValidateUserSync(us); err != nil {
+		return err
+	}
+	ConfigMu.Lock()
+	defer ConfigMu.Unlock()
+	c := GetConfig()
+	if c == nil {
+		return fmt.Errorf("config not loaded")
+	}
+	c.UserSync = us
+	return saveServerConfig(*c)
+}
+
+// UpdateDatabaseConfig stages the database block. nostrdb opens with it,
+// so every field applies on the next reload, and fulltext_kinds only
+// affects events stored from then on. A path change points the relay at
+// a different (possibly empty) database; nothing is moved.
+func UpdateDatabaseConfig(db cfgType.DatabaseConfig) error {
+	db.Path = strings.TrimSpace(db.Path)
+	if db.Path == "" {
+		return fmt.Errorf("path must be set (e.g. \"data\")")
+	}
+	if db.MapSizeMB < 64 {
+		return fmt.Errorf("map_size_mb must be at least 64, got %d", db.MapSizeMB)
+	}
+	for _, k := range db.FulltextKinds {
+		if k < 0 || k > 65535 {
+			return fmt.Errorf("fulltext_kinds: %d is not a kind", k)
+		}
+	}
+	if len(db.FulltextKinds) > 64 {
+		return fmt.Errorf("fulltext_kinds lists %d kinds; at most 64", len(db.FulltextKinds))
+	}
+	ConfigMu.Lock()
+	defer ConfigMu.Unlock()
+	c := GetConfig()
+	if c == nil {
+		return fmt.Errorf("config not loaded")
+	}
+	c.Database = db
+	return saveServerConfig(*c)
 }

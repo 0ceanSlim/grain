@@ -350,7 +350,16 @@
     if (!form || !snap) return;
     const blob = JSON.parse(snap);
     const handled = new Set();
+    // Lists first, from the snapshot: a list emptied since has no named
+    // inputs left for the loop below to find.
+    form.querySelectorAll("[data-list]").forEach((list) => {
+      const name = list.dataset.list;
+      if (!Object.prototype.hasOwnProperty.call(blob, name)) return;
+      listRender(list, Array.isArray(blob[name]) ? blob[name] : []);
+      handled.add(name);
+    });
     form.querySelectorAll("[name]").forEach((el) => {
+      if (handled.has(el.name)) return;
       const groupShape = el.dataset.shape;
       if (
         handled.has(el.name) &&
@@ -405,6 +414,12 @@
         el.value = v == null ? "" : String(v);
       }
     });
+    // A field a "use the default" box disabled isn't in the snapshot:
+    // restore that box from whether the field was.
+    form.querySelectorAll("[data-default-for]").forEach((box) => {
+      box.checked = !Object.prototype.hasOwnProperty.call(blob, box.dataset.defaultFor);
+    });
+    syncDefaultToggles(form);
     // Let the section sync its cosmetic UI with the restored
     // hidden values. No-op if the section didn't register a hook.
     const hook = window.adminSectionHooks[panel.dataset.section];
@@ -550,11 +565,27 @@
       // elements one-by-one, which matches the flat shape. The
       // wire blob is the nested expansion.
       const wire = expandDotted(flat);
-      await window.grainNIP86.submit(method, [wire]);
+      const params = [wire];
+      // Whitelist and blacklist send the form as it was last saved too,
+      // so the server merges list edits instead of replacing the lists
+      // and an entry added elsewhere since then survives.
+      if (panel.hasAttribute("data-merge-lists") && initial.has(id)) {
+        params.push(expandDotted(JSON.parse(initial.get(id))));
+      }
+      await window.grainNIP86.submit(method, params);
       initial.set(id, JSON.stringify(flat));
       refreshSaveBar(panel);
-      setPending(id, true);
-      toast(id + " saved — apply to activate");
+      const applies = panel.dataset.applies || "restart";
+      const title = (panel.querySelector("summary .font-medium") || {}).textContent || id;
+      if (applies === "now") {
+        toast(title + " saved and in effect");
+      } else if (applies === "mixed") {
+        setPending(id, true);
+        toast(title + " saved. Some settings apply now; Apply restarts the relay for the rest.", "info");
+      } else {
+        setPending(id, true);
+        toast(title + " saved. Apply restarts the relay with it.", "info");
+      }
     } catch (err) {
       toast(err.message || String(err), "error");
     } finally {
@@ -563,6 +594,30 @@
   }
 
   // ── Wire-up ─────────────────────────────────────────────────
+
+  // Sections the server says were saved since the relay started.
+  document.querySelectorAll("[data-section][data-pending]").forEach((p) => {
+    pending.add(p.dataset.section);
+  });
+
+  // "Use the default" checkboxes: data-default-for="<name>" disables the
+  // named field while checked, so it's left out of the blob and the
+  // server stores it unset (null) instead of an explicit value.
+  function syncDefaultToggles(root) {
+    root.querySelectorAll("[data-default-for]").forEach((box) => {
+      const form = box.closest("form");
+      const field = form && form.querySelector('[name="' + cssEscape(box.dataset.defaultFor) + '"]');
+      if (!field) return;
+      field.disabled = box.checked;
+      field.classList.toggle("opacity-50", box.checked);
+    });
+  }
+  syncDefaultToggles(document);
+  document.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.matches && ev.target.matches("[data-default-for]")) {
+      syncDefaultToggles(ev.target.closest("form") || document);
+    }
+  }, true);
 
   // Snapshot every section's initial form state on first render.
   document.querySelectorAll("[data-section]").forEach(snapshotInitial);
@@ -613,7 +668,7 @@
   // to the operator.
   function listItemHTML(name, value, shape) {
     const v = String(value);
-    if (shape === "ws_url" || shape === "domain") {
+    if (shape === "ws_url" || shape === "domain" || shape === "word") {
       return (
         '<div data-list-item class="flex items-center gap-2 py-1 px-2 rounded bg-surface-elevated text-sm">' +
         '<input type="hidden" name="' + name + '" data-shape="string_names" value="' + escapeHTML(v) + '" />' +
@@ -641,6 +696,7 @@
       // form via /api/v1/keys/convert/public before calling this.
       const hex = v;
       const npub = (arguments.length > 3 && arguments[3]) || "";
+      if (npub) knownNpubs.set(hex, npub);
       const shortHex = hex.length > 16 ? hex.slice(0, 10) + "…" + hex.slice(-6) : hex;
       const shortNpub = npub.length > 24 ? npub.slice(0, 12) + "…" + npub.slice(-8) : npub;
       return (
@@ -688,6 +744,14 @@
       .replace(/'/g, "&#39;");
   }
 
+  // hex -> npub for pubkey rows, so a re-render (Discard) keeps the npub.
+  const knownNpubs = new Map();
+  document.querySelectorAll("[data-list-item][data-npub]").forEach((row) => {
+    const hidden = row.querySelector("input[type=hidden]");
+    const hex = row.dataset.hex || (hidden && hidden.value);
+    if (hex && row.dataset.npub) knownNpubs.set(hex, row.dataset.npub);
+  });
+
   // listRender replaces the list-items container with rows for the
   // given values. Used by discardSection to restore snapshot state.
   function listRender(list, values) {
@@ -696,7 +760,7 @@
     const name = list.dataset.list;
     const shape = list.dataset.listShape || "int";
     items.innerHTML = values
-      .map((v) => listItemHTML(name, v, shape))
+      .map((v) => listItemHTML(name, v, shape, knownNpubs.get(v) || ""))
       .join("");
   }
 
@@ -741,11 +805,24 @@
         toast("must look like a domain (e.g. example.com)", "error");
         return false;
       }
+    } else if (shape === "word") {
+      // Ban words: any phrase, matched case-insensitively server-side.
+      stored = String(raw).trim();
+      if (stored === "") return false;
     } else if (shape === "pubkey_unified") {
       // Accept either hex or npub on input; canonicalize to hex
       // by calling /api/v1/keys/convert/public/<input>.
       stored = String(raw).trim();
       if (stored === "") return false;
+      if (/^npub1/i.test(stored)) {
+        stored = stored.toLowerCase();
+      } else if (/^[0-9a-fA-F]{64}$/.test(stored)) {
+        stored = stored.toLowerCase();
+      } else {
+        toast("must be a 64-character hex pubkey or an npub", "error");
+        return false;
+      }
+      raw = stored;
       try {
         const resp = await fetch(
           "/api/v1/keys/convert/public/" + encodeURIComponent(stored)
@@ -795,7 +872,8 @@
       '[name="' + cssEscape(name) + '"]'
     );
     const stringShape = shape === "ws_url" || shape === "hex_pubkey" ||
-      shape === "npub" || shape === "domain" || shape === "kind_str";
+      shape === "npub" || shape === "domain" || shape === "kind_str" ||
+      shape === "word";
     for (let i = 0; i < existing.length; i++) {
       const eq = stringShape
         ? existing[i].value === stored
@@ -948,7 +1026,7 @@
   // intent to walk away.
   discardBtn.addEventListener("click", () => {
     pending.forEach((id) => setPending(id, false));
-    toast("pending markers cleared (already-saved changes remain on disk)");
+    toast("markers hidden. The saved changes are on disk and apply on the next restart.");
   });
 
   refreshFooter();

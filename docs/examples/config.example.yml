@@ -118,6 +118,20 @@ backup_relay:
           #   - a peer relay you've paired with for federation
           # Each entry must start with ws:// or wss://.
 
+user_sync:
+  # Pull users' events from their outbox relays (the write relays in their
+  # kind 10002 list) with NIP-77, so this relay keeps their history.
+  # Who: with any pubkeys in the whitelist (pubkeys, npubs or domains), only
+  # those users, whether or not the whitelist is enforced. With an empty
+  # whitelist, authors who post here, gated by public_users.
+  enabled: false
+  public_users: nip05 # Empty whitelist only: "nip05" (authors with a valid NIP-05) or "anyone"
+  push: false # Also send a user's outbox relays their events this relay has and those relays lack
+  kinds: [] # Only these kinds. Empty means every kind.
+  since_days: 0 # Only the last N days. 0 means all history.
+  max_events_per_user: 100000 # Cap on what one sync compares per user
+  interval_hours: 6 # How often each user is synced again. New users sync within a minute.
+
 event_purge:
   enabled: false # Toggle to enable/disable event purging
   disable_at_startup: true # Disable purging at startup

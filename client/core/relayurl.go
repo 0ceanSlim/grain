@@ -65,3 +65,7 @@ func normalizeRelayURLs(raw []string) []string {
 	}
 	return out
 }
+
+// NormalizeRelayURL canonicalizes a relay URL the way the pool keys
+// connections, reporting false for one that isn't a ws:// or wss:// URL.
+func NormalizeRelayURL(raw string) (string, bool) { return normalizeRelayURL(raw) }

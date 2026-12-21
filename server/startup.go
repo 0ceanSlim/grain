@@ -70,7 +70,7 @@ func Run() error {
 		lim.PaymentRequired = false // grain has no payment gate
 		// restricted_writes: true when a gate governs *who* may write.
 		if wl := config.GetWhitelistConfig(); wl != nil {
-			lim.RestrictedWrites = wl.PubkeyWhitelist.Enabled || wl.DomainWhitelist.Enabled
+			lim.RestrictedWrites = config.WhitelistEnforced(wl)
 		}
 		// created_at bounds: advertise the same window the timestamp validator
 		// enforces (recomputed per request so relative "now±X" bounds stay live).
@@ -307,6 +307,9 @@ func loadAllConfigs() (*cfgType.ServerConfig, error) {
 func initializeSubsystems(ctx context.Context, cfg *cfgType.ServerConfig) error {
 	log.Startup().Debug("Initializing server subsystems")
 
+	// This instance runs with every saved section; nothing waits for Apply.
+	config.ClearPending()
+
 	// Re-initialize logger with current configuration
 	resolveLogFile(cfg)
 	log.InitializeLoggers(cfg)
@@ -493,6 +496,9 @@ func startBackgroundServices(ctx context.Context, cfg *cfgType.ServerConfig, dbA
 			// Surface LMDB map usage (WARN 80% / ERROR 95%) so a filling
 			// database is visible before writes start getting rejected.
 			db.StartMapUsageMonitor(ctx, 10*time.Minute)
+
+			// #47: pull users' events from their outbox relays.
+			startUserSync(ctx, cfg, db)
 		}
 
 		log.Startup().Info("All background services started")

@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
@@ -76,8 +78,8 @@ func ValidateAndApplyDefaults(cfg *cfgType.ServerConfig) (warnings []string, err
 		warnings = append(warnings, "logging.level was empty, defaulting to \"info\"")
 	}
 	if cfg.Logging.File == "" {
-		cfg.Logging.File = "debug.log"
-		warnings = append(warnings, "logging.file was empty, defaulting to \"debug.log\"")
+		cfg.Logging.File = "debug"
+		warnings = append(warnings, "logging.file was empty, defaulting to \"debug\"")
 	}
 	if cfg.Logging.MaxSizeMB == 0 {
 		cfg.Logging.MaxSizeMB = 10
@@ -104,6 +106,24 @@ func ValidateAndApplyDefaults(cfg *cfgType.ServerConfig) (warnings []string, err
 		return warnings, err
 	}
 
+	// User sync is new in 0.9; missing keys default quietly.
+	if cfg.UserSync.PublicUsers == "" {
+		cfg.UserSync.PublicUsers = cfgType.UserSyncPublicNIP05
+	}
+	if cfg.UserSync.MaxEventsPerUser == 0 {
+		cfg.UserSync.MaxEventsPerUser = cfgType.DefaultUserSyncMaxEvents
+	}
+	if cfg.UserSync.IntervalHours == 0 {
+		cfg.UserSync.IntervalHours = cfgType.DefaultUserSyncIntervalHours
+	}
+	if err := ValidateUserSync(cfg.UserSync); err != nil {
+		return warnings, err
+	}
+
+	// The level dropdown only has lowercase options and the logger takes
+	// any case, so store it lowercase.
+	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(cfg.Logging.Level))
+
 	// Rate limit defaults
 	if cfg.RateLimit.MaxEventSize == 0 {
 		cfg.RateLimit.MaxEventSize = 524288
@@ -111,8 +131,8 @@ func ValidateAndApplyDefaults(cfg *cfgType.ServerConfig) (warnings []string, err
 	}
 
 	// Validation errors (after defaults are applied)
-	if !strings.HasPrefix(cfg.Server.Port, ":") {
-		err = fmt.Errorf("server.port %q is invalid: must start with \":\" (e.g. \":8181\")", cfg.Server.Port)
+	if perr := ValidateListenAddr(cfg.Server.Port); perr != nil {
+		err = fmt.Errorf("server.port: %w", perr)
 	}
 	if err == nil && cfg.RateLimit.MaxContentLength < 0 {
 		err = fmt.Errorf("rate_limit.max_content_length %d is invalid: must be >= 0 (0 = no limit)", cfg.RateLimit.MaxContentLength)
@@ -136,9 +156,98 @@ func ValidateEventPurge(ep cfgType.EventPurgeConfig) error {
 		return fmt.Errorf("event_purge.retention_clock %q is invalid: use %q or %q",
 			ep.RetentionClock, cfgType.RetentionClockReceived, cfgType.RetentionClockCreatedAt)
 	}
+	if ep.Enabled && ep.PurgeIntervalMinutes < 1 {
+		return fmt.Errorf("event_purge.purge_interval_minutes %d is invalid: must be at least 1", ep.PurgeIntervalMinutes)
+	}
+	if ep.Enabled && ep.KeepIntervalHours < 1 {
+		return fmt.Errorf("event_purge.keep_interval_hours %d is invalid: must be at least 1", ep.KeepIntervalHours)
+	}
 	if ep.LateArrivalMinutes < 0 {
 		return fmt.Errorf("event_purge.late_arrival_minutes %d is invalid: must be >= 0 (0 = default %d)",
 			ep.LateArrivalMinutes, cfgType.DefaultLateArrivalMinutes)
+	}
+	return nil
+}
+
+// ValidateUserSync rejects user_sync values the syncer can't act on, at load
+// and on admin writes.
+func ValidateUserSync(us cfgType.UserSyncConfig) error {
+	switch us.PublicUsers {
+	case "", cfgType.UserSyncPublicNIP05, cfgType.UserSyncPublicAnyone:
+	default:
+		return fmt.Errorf("user_sync.public_users %q is invalid: use %q or %q",
+			us.PublicUsers, cfgType.UserSyncPublicNIP05, cfgType.UserSyncPublicAnyone)
+	}
+	if us.SinceDays < 0 {
+		return fmt.Errorf("user_sync.since_days %d is invalid: must be >= 0 (0 = all history)", us.SinceDays)
+	}
+	if us.MaxEventsPerUser < 0 {
+		return fmt.Errorf("user_sync.max_events_per_user %d is invalid: must be >= 0", us.MaxEventsPerUser)
+	}
+	if us.IntervalHours < 0 {
+		return fmt.Errorf("user_sync.interval_hours %d is invalid: must be >= 0", us.IntervalHours)
+	}
+	for _, k := range us.Kinds {
+		if k < 0 || k > 65535 {
+			return fmt.Errorf("user_sync.kinds: %d is not a kind", k)
+		}
+	}
+	return nil
+}
+
+// ValidateListenAddr checks server.port: ":8181" or "host:8181", as
+// http.Server takes it.
+func ValidateListenAddr(addr string) error {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("%q is invalid: use \":8181\" or \"127.0.0.1:8181\"", addr)
+	}
+	_ = host
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("%q is invalid: the port must be 1-65535", addr)
+	}
+	return nil
+}
+
+// ValidateRateLimit rejects limits that would cut clients off: a rate of
+// zero lets a connection send only its burst, ever.
+func ValidateRateLimit(rl cfgType.RateLimitConfig) error {
+	check := func(name string, limit float64, burst int) error {
+		if limit <= 0 {
+			return fmt.Errorf("%s limit must be above 0 (got %v)", name, limit)
+		}
+		if burst < 1 {
+			return fmt.Errorf("%s burst must be at least 1 (got %d)", name, burst)
+		}
+		return nil
+	}
+	if err := check("ws", rl.WsLimit, rl.WsBurst); err != nil {
+		return err
+	}
+	if err := check("event", rl.EventLimit, rl.EventBurst); err != nil {
+		return err
+	}
+	if err := check("req", rl.ReqLimit, rl.ReqBurst); err != nil {
+		return err
+	}
+	for name, c := range rl.CategoryLimits {
+		if err := check("category "+name, c.Limit, c.Burst); err != nil {
+			return err
+		}
+	}
+	for _, k := range rl.KindLimits {
+		if err := check(fmt.Sprintf("kind %d", k.Kind), k.Limit, k.Burst); err != nil {
+			return err
+		}
+	}
+	for _, k := range rl.KindSizeLimits {
+		if k.MaxSize < 1 {
+			return fmt.Errorf("kind %d max size must be at least 1 byte", k.Kind)
+		}
+	}
+	if rl.MaxEventSize < 0 || rl.MaxContentLength < 0 {
+		return fmt.Errorf("max_event_size and max_content_length must be >= 0")
 	}
 	return nil
 }

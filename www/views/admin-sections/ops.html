@@ -95,7 +95,7 @@
           tile("whitelist domains", wl.domains ?? 0) +
           tile("blacklist pubkeys", (bl.pubkeys ?? 0) + (bl.npubs ?? 0)) +
           tile("ip blocks", bl.ip_blocks ?? 0) +
-          tile("cache age (s)", cache.whitelist_age_seconds ?? "?") +
+          tile("cache age (min)", cache.whitelist_age_minutes != null ? Math.round(cache.whitelist_age_minutes) : "?") +
           tile("git commit", srv.git_commit || "?");
       } catch (err) {
         statsEl.innerHTML =

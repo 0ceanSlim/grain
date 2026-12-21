@@ -84,15 +84,69 @@ func ResetBlacklistConfig() {
 	blacklistOnce = sync.Once{}
 }
 
+// envOverride is one config value an environment variable replaced: the
+// value config.yml holds and the one the environment put in its place.
+type envOverride struct {
+	Env, File, Value string
+}
+
+// envOverrides records the overrides applied at load, by config key, so
+// admin saves write config.yml's own values back instead of the
+// environment's, and the admin page can say which fields the environment
+// controls.
+var (
+	envOverridesMu sync.Mutex
+	envOverrides   = map[string]envOverride{}
+)
+
+// EnvOverrides returns the config keys set from the environment, mapped to
+// the variable's name.
+func EnvOverrides() map[string]string {
+	envOverridesMu.Lock()
+	defer envOverridesMu.Unlock()
+	out := make(map[string]string, len(envOverrides))
+	for k, o := range envOverrides {
+		out[k] = o.Env
+	}
+	return out
+}
+
+// WithFileValues returns cfg as config.yml has it, for the admin forms:
+// fields an environment variable overrides show the file's value.
+func WithFileValues(cfg cfgType.ServerConfig) cfgType.ServerConfig { return withFileValues(cfg) }
+
+// withFileValues returns cfg with every environment override that is still
+// in place swapped back to config.yml's value, for writing to disk.
+func withFileValues(cfg cfgType.ServerConfig) cfgType.ServerConfig {
+	envOverridesMu.Lock()
+	defer envOverridesMu.Unlock()
+	restore := func(key string, field *string) {
+		if o, ok := envOverrides[key]; ok && *field == o.Value {
+			*field = o.File
+		}
+	}
+	restore("database.path", &cfg.Database.Path)
+	restore("server.port", &cfg.Server.Port)
+	restore("logging.level", &cfg.Logging.Level)
+	return cfg
+}
+
 // applyEnvironmentOverrides applies environment variable overrides to the config
 func applyEnvironmentOverrides(config *cfgType.ServerConfig) {
 	log.Config().Debug("Checking for environment variable overrides")
+	envOverridesMu.Lock()
+	defer envOverridesMu.Unlock()
+	envOverrides = map[string]envOverride{}
+	note := func(key, env, file, value string) {
+		envOverrides[key] = envOverride{Env: env, File: file, Value: value}
+	}
 
 	// Database path override
 	if dbPath := os.Getenv("NDB_PATH"); dbPath != "" {
 		log.Config().Info("Overriding database path from environment variable",
 			"original", config.Database.Path,
 			"override", dbPath)
+		note("database.path", "NDB_PATH", config.Database.Path, dbPath)
 		config.Database.Path = dbPath
 	}
 
@@ -101,6 +155,7 @@ func applyEnvironmentOverrides(config *cfgType.ServerConfig) {
 		log.Config().Info("Overriding server port from environment variable",
 			"original", config.Server.Port,
 			"override", serverPort)
+		note("server.port", "SERVER_PORT", config.Server.Port, ":"+serverPort)
 		config.Server.Port = ":" + serverPort
 	}
 
@@ -109,6 +164,7 @@ func applyEnvironmentOverrides(config *cfgType.ServerConfig) {
 		log.Config().Info("Overriding log level from environment variable",
 			"original", config.Logging.Level,
 			"override", logLevel)
+		note("logging.level", "LOG_LEVEL", config.Logging.Level, logLevel)
 		config.Logging.Level = logLevel
 	}
 

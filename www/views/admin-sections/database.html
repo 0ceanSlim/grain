@@ -1,0 +1,70 @@
+{{define "admin-database"}}
+<!-- Database settings. Dot is cfgType.DatabaseConfig. nostrdb opens with
+     these, so every field applies on Apply (restart). -->
+<form class="grid gap-4 mt-3 sm:grid-cols-2" autocomplete="off">
+  <div class="sm:col-span-2 p-3 rounded border border-info bg-info-dim text-info text-sm">
+    The relay opens its database with these on start, so they apply on
+    Apply. Changing the path points the relay at a different database:
+    nothing is copied. Use <span class="font-mono">grain --export</span> and
+    <span class="font-mono">--import</span> to move events.
+  </div>
+
+  <label class="flex flex-col gap-1 text-sm">
+    <span class="font-medium text-text-secondary">Path</span>
+    <input
+      type="text"
+      name="path"
+      value="{{.Path}}"
+      placeholder="data"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    />
+    <span class="text-xs text-text-secondary">
+      Directory holding data.mdb. Relative paths are inside the data
+      directory.
+    </span>
+  </label>
+
+  <label class="flex flex-col gap-1 text-sm">
+    <span class="font-medium text-text-secondary">Map size (MB)</span>
+    <input
+      type="number"
+      name="map_size_mb"
+      data-shape="number"
+      min="64"
+      step="1"
+      value="{{.MapSizeMB}}"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    />
+    <span class="text-xs text-text-secondary">
+      The most the database can grow to. Disk is used as events are
+      stored, not up front. The relay refuses new events near this cap.
+    </span>
+  </label>
+
+  <div class="flex flex-col gap-2 text-sm sm:col-span-2">
+    <span class="font-medium text-text-secondary">Search (NIP-50) kinds</span>
+    <label class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        aria-label="Use the default"
+        data-default-for="fulltext_kinds"
+        {{if .FulltextKinds.IsZero}}checked{{end}}
+        class="w-4 h-4 accent-accent"
+      />
+      <span class="text-text">Default: 0, 1 and 30023 (profiles, notes, long-form)</span>
+    </label>
+    <textarea
+      name="fulltext_kinds"
+      data-shape="ints"
+      rows="3"
+      placeholder="one kind per line; empty turns search off"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    >{{range .FulltextKinds}}{{.}}
+{{end}}</textarea>
+    <span class="text-xs text-text-secondary">
+      Kinds whose content is indexed for search, up to 64. An empty list
+      turns search off. Only events stored after the change are affected.
+    </span>
+  </div>
+</form>
+{{end}}

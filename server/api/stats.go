@@ -76,7 +76,7 @@ func gatherStatsOverview() statsOverviewResult {
 
 	if wl := config.GetWhitelistConfig(); wl != nil {
 		res.Whitelist = statsListCounts{
-			Enabled: wl.PubkeyWhitelist.Enabled,
+			Enabled: config.WhitelistEnforced(wl),
 			Pubkeys: len(wl.PubkeyWhitelist.Pubkeys),
 			Npubs:   len(wl.PubkeyWhitelist.Npubs),
 			Domains: len(wl.DomainWhitelist.Domains),
@@ -86,10 +86,11 @@ func gatherStatsOverview() statsOverviewResult {
 
 	if bl := config.GetBlacklistConfig(); bl != nil {
 		res.Blacklist = statsListCounts{
-			Enabled:  bl.Enabled,
-			Pubkeys:  len(bl.PermanentBlacklistPubkeys),
-			Npubs:    len(bl.PermanentBlacklistNpubs),
-			IPBlocks: len(bl.PermanentBlockedIPs),
+			Enabled: bl.Enabled,
+			Pubkeys: len(bl.PermanentBlacklistPubkeys),
+			Npubs:   len(bl.PermanentBlacklistNpubs),
+			// The live list: config.yml's admin blocks plus auto-bans.
+			IPBlocks: len(config.GetBlockedIPs()),
 		}
 	}
 

@@ -291,6 +291,18 @@
     const initial = panel.querySelector("[data-rl-initial]");
     const categoryDefaults = JSON.parse((initial && initial.dataset.catDefaults) || "{}");
 
+    // source reads a list's current saved state: the hidden JSON input
+    // once admin.js has filled it (Discard restores it from the last
+    // save), else the page-load data attribute.
+    function source(hidden, attr, empty) {
+      const v = hidden && hidden.value;
+      try {
+        return JSON.parse(v ? v : (initial.dataset[attr] || empty)) || JSON.parse(empty);
+      } catch (_) {
+        return JSON.parse(empty);
+      }
+    }
+
     // ── Max event size: visible inputs ↔ hidden bytes ────────
 
     const mesEl = panel.querySelector("[data-rl-mes]");
@@ -316,7 +328,7 @@
     const catJSON = catEl.querySelector('[name="category_limits"]');
 
     function rehydrateCats() {
-      const cur = JSON.parse(initial.dataset.cat || "{}") || {};
+      const cur = source(catJSON, "cat", "{}");
       catEl.querySelectorAll("[data-rl-cat-row]").forEach((row) => {
         const name = row.dataset.cat;
         const enabled = !!cur[name];
@@ -380,7 +392,11 @@
       }
       syncCats();
     });
-    catEl.addEventListener("input", () => syncCats());
+    // syncCats fires input on the hidden JSON field, which sits inside
+    // catEl: skip it, or the listener calls itself forever.
+    catEl.addEventListener("input", (ev) => {
+      if (ev.target !== catJSON) syncCats();
+    });
 
     // ── Per-kind size limits ─────────────────────────────────
 
@@ -418,7 +434,7 @@
       kslJSON.dispatchEvent(new Event("input", { bubbles: true }));
     }
     function rehydrateKsl() {
-      const list = JSON.parse(initial.dataset.ksl || "[]") || [];
+      const list = source(kslJSON, "ksl", "[]");
       renderKsl(list);
       syncKsl();
     }
@@ -498,7 +514,7 @@
       klJSON.dispatchEvent(new Event("input", { bubbles: true }));
     }
     function rehydrateKl() {
-      const list = JSON.parse(initial.dataset.kl || "[]") || [];
+      const list = source(klJSON, "kl", "[]");
       renderKl(list);
       syncKl();
     }
@@ -524,8 +540,8 @@
       const limit = parseFloat(li.value);
       const burst = parseInt(bi.value, 10);
       if (!Number.isFinite(kind) || kind < 0) { toast("kind must be a non-negative integer", "error"); return; }
-      if (!Number.isFinite(limit) || limit < 0) { toast("limit must be >= 0", "error"); return; }
-      if (!Number.isFinite(burst) || burst < 0) { toast("burst must be >= 0", "error"); return; }
+      if (!Number.isFinite(limit) || limit <= 0) { toast("limit must be above 0", "error"); return; }
+      if (!Number.isFinite(burst) || burst < 1) { toast("burst must be at least 1", "error"); return; }
       const list = readKl();
       const found = list.find((e) => e.kind === kind);
       if (found) { found.limit = limit; found.burst = burst; }

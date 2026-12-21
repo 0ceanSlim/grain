@@ -291,3 +291,36 @@ func TestIsIPBlocked_IPv6CIDR(t *testing.T) {
 	}
 	_ = netip.MustParseAddr // import retained for table-driven helpers if expanded later
 }
+
+// An unblock of an auto-banned address must lift it, and editing the
+// permanent list must not wipe other addresses' temp bans.
+func TestRemoveSidecarIPAndKeepTempBans(t *testing.T) {
+	setupIPBlocklistTest(t)
+	ResetIPBlocklistForTest()
+	if err := writeIPSidecar([]ipPermanentEntry{{Prefix: "198.51.100.7"}}); err != nil {
+		t.Fatal(err)
+	}
+	LoadIPBlocklist(cfgType.BlacklistConfig{})
+	ipMu.Lock()
+	ipTempBans["203.0.113.9"] = &ipTempBanEntry{count: 1, unbanTime: time.Now().Add(time.Hour)}
+	ipMu.Unlock()
+
+	p, _ := parseIPOrCIDR("198.51.100.7")
+	removed, err := removeSidecarIP(p)
+	if err != nil || !removed {
+		t.Fatalf("removeSidecarIP = %v, %v", removed, err)
+	}
+	rebuildPermanentPrefixes(cfgType.BlacklistConfig{PermanentBlockedIPs: []string{"192.0.2.1"}})
+	if blocked, _ := IsIPBlocked("198.51.100.7"); blocked {
+		t.Fatalf("auto-banned IP still blocked after unblock")
+	}
+	if blocked, _ := IsIPBlocked("192.0.2.1"); !blocked {
+		t.Fatalf("admin block not applied")
+	}
+	if blocked, _ := IsIPBlocked("203.0.113.9"); !blocked {
+		t.Fatalf("another address's temp ban was wiped")
+	}
+	if entries, _ := loadIPSidecar(); len(entries) != 0 {
+		t.Fatalf("sidecar still holds %v", entries)
+	}
+}

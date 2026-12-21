@@ -81,7 +81,7 @@ type nip86IPEntry struct {
 // @Description
 // @Description **Spec methods (writes):** `banpubkey` / `unbanpubkey` / `allowpubkey` / `unallowpubkey` (params: `[pubkey, reason?]`), `allowkind` / `disallowkind` (params: `[kind:int]`), `blockip` / `unblockip` (params: `[ip-or-cidr, reason?]`), `changerelayname` / `changerelaydescription` / `changerelayicon` (params: `[value:string]`).
 // @Description
-// @Description **Grain vendor extensions (writes):** `grain_updateserver`, `grain_updateratelimit`, `grain_updateeventpurge`, `grain_updatelogging`, `grain_updateauth`, `grain_updatebackuprelay`, `grain_updateclient`, `grain_updateresourcelimits`, `grain_updateeventtimeconstraints`, `grain_updatewhitelistconfig`, `grain_updateblacklistconfig`. Each takes the full section blob as `params[0]` (same shape the matching GET endpoint returns) and stages it to disk; the response is `{ok:true, restart_pending:true}`. Operator clicks Apply → dashboard calls `grain_reloadconfig`.
+// @Description **Grain vendor extensions (writes):** `grain_updateserver`, `grain_updateratelimit`, `grain_updateeventpurge`, `grain_updatelogging`, `grain_updateauth`, `grain_updatebackuprelay`, `grain_updateclient`, `grain_updateresourcelimits`, `grain_updateeventtimeconstraints`, `grain_updatewhitelistconfig`, `grain_updateblacklistconfig`, `grain_updateusersync`, `grain_updatedatabase`. Each takes the full section blob as `params[0]` (same shape the matching GET endpoint returns) and stages it to disk; the response is `{ok:true, restart_pending:bool}`, false for sections the relay reads live (whitelist, blacklist, auth, event time constraints). For the rest the operator clicks Apply → dashboard calls `grain_reloadconfig`.
 // @Description
 // @Description **Grain vendor extensions (relay identity):** `grain_changerelaylogo` / `grain_changerelaylogolight` (params: `[url:string]`, empty clears) set the header logo on grain's own web pages, and its optional variant for light themes. Stored in `relay_metadata.json` (`logo`, `logo_light`) beside the identity fields but never served in the NIP-11 document. `grain_storebrandingimage` (params: `[slot, source]`; slot `icon` / `logo` / `logo_light` / `banner`; source a `data:` URL upload or an http(s) URL fetched once) stores grain's own copy (PNG, JPEG, WebP, GIF or ICO, at most 700 KiB), serves it at `/branding/<file>`, and points the slot's field at it; returns `{url, type, width, height, bytes}`.
 // @Description
@@ -237,6 +237,10 @@ func dispatchNIP86(req nip86Request, signer string) (any, string) {
 		return runUpdateWhitelistConfig(req.Params, signer)
 	case "grain_updateblacklistconfig":
 		return runUpdateBlacklistConfig(req.Params, signer)
+	case "grain_updateusersync":
+		return runUpdateUserSync(req.Params, signer)
+	case "grain_updatedatabase":
+		return runUpdateDatabase(req.Params, signer)
 
 	// ─── grain_* phase 2: operational ────────────────────────
 	case "grain_reloadconfig":
@@ -307,6 +311,8 @@ func supportedNIP86Methods() []string {
 		"grain_updateeventtimeconstraints",
 		"grain_updatewhitelistconfig",
 		"grain_updateblacklistconfig",
+		"grain_updateusersync",
+		"grain_updatedatabase",
 		"grain_reloadconfig",
 		"grain_refreshcache",
 		"grain_whitelistconfig",

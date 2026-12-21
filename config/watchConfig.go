@@ -78,6 +78,13 @@ func WatchConfigFile(filePath string, restartChan chan<- struct{}) {
 		log.Config().Error("Failed to add file to watcher", "file", filePath, "error", err)
 		os.Exit(1) // Manually exit after logging the error
 	}
+	// Also watch the directory: an atomic save (the admin writes, most
+	// editors) renames a new file over the old one, and a watch on the
+	// file alone stays on the replaced inode and goes quiet.
+	if err := watcher.Add(filepath.Dir(filePath)); err != nil {
+		log.Config().Debug("Not watching config directory", "dir", filepath.Dir(filePath), "error", err)
+	}
+	target := filepath.Clean(filePath)
 
 	var debounceTimer *time.Timer
 	debounceDuration := 1 * time.Second // Adjust this duration as needed
@@ -88,7 +95,10 @@ func WatchConfigFile(filePath string, restartChan chan<- struct{}) {
 			if !ok {
 				return
 			}
-			if event.Op&fsnotify.Write == fsnotify.Write {
+			if filepath.Clean(event.Name) != target {
+				continue // another file in the directory
+			}
+			if event.Op&(fsnotify.Write|fsnotify.Create) != 0 {
 				// Skip self-writes by the admin API. The suppression
 				// window covers fsnotify's debounce plus the atomic
 				// rename used by the admin write helpers, so we

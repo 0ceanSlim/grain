@@ -23,6 +23,7 @@ func Validation() *slog.Logger       { return GetLogger("event-validation") }
 func DBQuery() *slog.Logger          { return GetLogger("db-query") }
 func DBStore() *slog.Logger          { return GetLogger("db-store") }
 func DBPurge() *slog.Logger          { return GetLogger("db-purge") }
+func UserSync() *slog.Logger         { return GetLogger("user-sync") }
 func Event() *slog.Logger            { return GetLogger("event-handler") }
 func Req() *slog.Logger              { return GetLogger("req-handler") }
 func Auth() *slog.Logger             { return GetLogger("auth-handler") }
@@ -53,6 +54,7 @@ func GetAllComponents() []string {
 		"db-query",          // DBQuery()
 		"db-store",          // DBStore()
 		"db-purge",          // DBPurge()
+		"user-sync",         // UserSync()
 		"event-handler",     // Event()
 		"req-handler",       // Req()
 		"auth-handler",      // Auth()

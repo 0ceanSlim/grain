@@ -250,6 +250,10 @@ func (db *NDB) ScheduleEventPurging(ctx context.Context, cfg *cfgType.ServerConf
 	}
 
 	purgeInterval := time.Duration(cfg.EventPurge.PurgeIntervalMinutes) * time.Minute
+	if purgeInterval <= 0 {
+		// Load and admin writes reject this; a ticker of 0 would panic.
+		purgeInterval = 240 * time.Minute
+	}
 	log.DBPurge().Info("Starting scheduled event purging",
 		"interval_minutes", cfg.EventPurge.PurgeIntervalMinutes,
 		"keep_hours", cfg.EventPurge.KeepIntervalHours)

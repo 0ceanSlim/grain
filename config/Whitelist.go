@@ -29,13 +29,20 @@ func CheckWhitelistCached(evt nostr.Event) (bool, string) {
 
 	// Check if the event's pubkey is whitelisted using cache with enabled state check
 	pubkeyCache := GetPubkeyCache()
-	if whitelistCfg.PubkeyWhitelist.Enabled && !pubkeyCache.IsWhitelistedForValidation(evt.PubKey) {
+	if WhitelistEnforced(whitelistCfg) && !pubkeyCache.IsWhitelistedForValidation(evt.PubKey) {
 		log.Config().Warn("Pubkey is not whitelisted", "pubkey", evt.PubKey)
 		return false, "not allowed: pubkey or npub is not whitelisted"
 	}
 
 	log.Config().Debug("Whitelist check passed", "kind", evt.Kind, "pubkey", evt.PubKey)
 	return true, ""
+}
+
+// WhitelistEnforced reports whether the pubkey gate is on. Either Enforce
+// switch turns it on; the allowed set is always the whole registry
+// (listed pubkeys, npubs and domain members), as NIP-11 advertises.
+func WhitelistEnforced(cfg *cfgType.WhitelistConfig) bool {
+	return cfg != nil && (cfg.PubkeyWhitelist.Enabled || cfg.DomainWhitelist.Enabled)
 }
 
 // IsPubKeyWhitelistedCached for purging operations - always uses cache regardless of enabled state
@@ -224,13 +231,21 @@ func saveWhitelistConfig(cfg cfgType.WhitelistConfig) error {
 // here. Cache is refreshed in-place so reads see the new state
 // immediately; reload is only needed for changes that affect
 // background goroutines (refresh intervals).
-func UpdateWhitelistConfig(cfg cfgType.WhitelistConfig) error {
+//
+// base is the form's starting point, when the caller has it: list edits
+// are then merged onto the current lists, so entries added since the page
+// loaded (allowpubkey from another client) survive the save.
+func UpdateWhitelistConfig(cfg cfgType.WhitelistConfig, base *cfgType.WhitelistConfig) error {
 	ConfigMu.Lock()
 	defer ConfigMu.Unlock()
 
 	current := GetWhitelistConfig()
 	if current == nil {
 		return fmt.Errorf("whitelist configuration is not loaded")
+	}
+	cfg, err := prepareWhitelist(cfg, base, *current)
+	if err != nil {
+		return err
 	}
 	*current = cfg
 	log.Config().Info("Updated whitelist configuration (full)")

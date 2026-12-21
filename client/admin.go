@@ -165,6 +165,7 @@ var categoryDefaultsForRateLimit = map[string]map[string]float64{
 	"replaceable": {"limit": 5, "burst": 10},
 	"ephemeral":   {"limit": 50, "burst": 100},
 	"addressable": {"limit": 3, "burst": 8},
+	"unknown":     {"limit": 3, "burst": 8},
 }
 
 // kindSizePresets / kindRatePresets are the chips operators click
@@ -348,6 +349,7 @@ var rateLimitCategories = []string{
 	"replaceable",
 	"addressable",
 	"ephemeral",
+	"unknown", // 40000+ and kinds in no NIP-01 range
 }
 
 // purgeCategories is the subset of purgeCategoryForKind's enum
@@ -372,6 +374,7 @@ var purgeCategories = []string{
 	"regular",
 	"replaceable",
 	"addressable",
+	"unknown", // 40000+ and kinds in no NIP-01 range
 }
 
 // purgeCategoriesFor returns the categories the event-purge form renders: the
@@ -404,6 +407,42 @@ type AdminSection struct {
 	Icon   string
 	Method string // grain_* write method this section targets (empty for ops)
 	Config any
+	// Applies says when a save takes effect: "now" (live on save),
+	// "mixed" (partly live, the rest on Apply) or "restart" (on Apply).
+	// Empty means restart.
+	Applies string
+	// Pending: saved since the relay last started, waiting for Apply.
+	Pending bool
+	// EnvNote names fields an environment variable overrides, so the
+	// form's value isn't what the relay runs with.
+	EnvNote string
+}
+
+// UserSyncSectionData is the user_sync form's data: the config plus how
+// many pubkeys the whitelist holds, which decides who syncs.
+type UserSyncSectionData struct {
+	Config         cfgType.UserSyncConfig
+	WhitelistCount int
+}
+
+// sectionApplies is when each section's save takes effect. Whitelist,
+// blacklist, auth and time constraints are read live on every event;
+// rate limits apply to new connections and the purge's rules to its next
+// run, but their schedules and existing buckets wait for Apply.
+var sectionApplies = map[string]string{
+	"whitelist":              "now",
+	"blacklist":              "now",
+	"auth":                   "now",
+	"event_time_constraints": "now",
+	"rate_limit":             "mixed",
+	"event_purge":            "mixed",
+}
+
+// envNotes maps env-overridable config keys to their section and label.
+var envNotes = []struct{ key, section, label string }{
+	{"server.port", "server", "listen address"},
+	{"logging.level", "logging", "level"},
+	{"database.path", "database", "path"},
 }
 
 // AdminPageData is what admin.html renders against.
@@ -436,7 +475,14 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Server configuration not available", http.StatusInternalServerError)
 		return
 	}
+	// Env-overridden fields show config.yml's value: that is what a save
+	// writes, and the section notes the override.
+	fileCfg := config.WithFileValues(*cfg)
 	wl := config.GetWhitelistConfig()
+	if wl == nil {
+		// whitelist.yml failed to load; render the section empty.
+		wl = &cfgType.WhitelistConfig{}
+	}
 
 	sections := []AdminSection{
 		{ID: "ops", Title: "Operations", Icon: "🛠️", Method: "", Config: nil},
@@ -460,7 +506,13 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 				}
 			}()},
 		{ID: "logging", Title: "Logging", Icon: "📜", Method: "grain_updatelogging",
-			Config: LoggingSectionData{Config: cfg.Logging, AllComponents: log.GetAllComponents()}},
+			Config: LoggingSectionData{Config: fileCfg.Logging, AllComponents: loggingComponents(fileCfg.Logging.SuppressComponents)}},
+		{ID: "database", Title: "Database", Icon: "🗄️", Method: "grain_updatedatabase", Config: fileCfg.Database},
+		{ID: "user_sync", Title: "User sync", Icon: "🔄", Method: "grain_updateusersync",
+			Config: UserSyncSectionData{
+				Config:         cfg.UserSync,
+				WhitelistCount: whitelistCount(),
+			}},
 		{ID: "auth", Title: "Auth", Icon: "🔐", Method: "grain_updateauth", Config: cfg.Auth},
 		{ID: "event_purge", Title: "Event purge", Icon: "🧹", Method: "grain_updateeventpurge",
 			Config: EventPurgeSectionData{
@@ -481,7 +533,7 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 				KindRatePresets:     kindRatePresets,
 			}},
 		{ID: "resource_limits", Title: "Resource limits", Icon: "📦", Method: "grain_updateresourcelimits", Config: cfg.ResourceLimits},
-		{ID: "server", Title: "Server", Icon: "🖥️", Method: "grain_updateserver", Config: cfg.Server},
+		{ID: "server", Title: "Server", Icon: "🖥️", Method: "grain_updateserver", Config: fileCfg.Server},
 		{ID: "whitelist", Title: "Whitelist", Icon: "✅", Method: "grain_updatewhitelistconfig",
 			Config: func() WhitelistSectionData {
 				unified, broken := buildUnifiedPubkeys(wl.PubkeyWhitelist.Pubkeys, wl.PubkeyWhitelist.Npubs)
@@ -538,6 +590,25 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 					OwnerMutelistPubkeys:  ownerMutes,
 				}
 			}()},
+	}
+
+	pending := map[string]bool{}
+	for _, id := range config.PendingSections() {
+		pending[id] = true
+	}
+	env := config.EnvOverrides()
+	for i := range sections {
+		sec := &sections[i]
+		sec.Applies = sectionApplies[sec.ID]
+		sec.Pending = pending[sec.ID]
+		for _, n := range envNotes {
+			if v, ok := env[n.key]; ok && n.section == sec.ID {
+				if sec.EnvNote != "" {
+					sec.EnvNote += "; "
+				}
+				sec.EnvNote += "the " + n.label + " is set by " + v
+			}
+		}
 	}
 
 	// Operator-facing display order: the highest-traffic sections first; any not
@@ -609,4 +680,30 @@ func renderAdmin(w http.ResponseWriter, data AdminPageData) {
 	if err := tmpl.ExecuteTemplate(w, "layout", data); err != nil {
 		http.Error(w, "Error executing template: "+err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// loggingComponents is the component catalog plus any configured names it
+// doesn't know, so a save never drops a suppress entry the form can't show.
+func loggingComponents(configured []string) []string {
+	all := log.GetAllComponents()
+	known := make(map[string]bool, len(all))
+	for _, c := range all {
+		known[c] = true
+	}
+	for _, c := range configured {
+		if !known[c] {
+			known[c] = true
+			all = append(all, c)
+		}
+	}
+	return all
+}
+
+// whitelistCount is how many pubkeys the whitelist registry holds,
+// domain members included.
+func whitelistCount() int {
+	if pc := config.GetPubkeyCache(); pc != nil {
+		return len(pc.GetWhitelistedPubkeys())
+	}
+	return 0
 }

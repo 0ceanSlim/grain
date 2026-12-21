@@ -1,0 +1,124 @@
+{{define "admin-user_sync"}}
+<!-- User sync (#47). Dot is UserSyncSectionData. -->
+{{$n := .WhitelistCount}}
+{{with .Config}}
+<form class="grid gap-4 mt-3 sm:grid-cols-2" autocomplete="off">
+  <div class="sm:col-span-2 p-3 rounded border border-info bg-info-dim text-info text-sm">
+    Pulls users' events from their outbox relays (the write relays in their
+    kind 10002 list) with NIP-77, so this relay keeps their history.
+    Relays without NIP-77 get a plain REQ instead. Applies on Apply.
+    {{if gt $n 0}}
+    <strong>The whitelist holds {{$n}} pubkey{{if ne $n 1}}s{{end}}</strong>,
+    so only those users sync, whether or not the whitelist is enforced.
+    {{else}}
+    <strong>The whitelist is empty</strong>, so authors who post here sync,
+    as "Who syncs" below allows.
+    {{end}}
+  </div>
+
+  <label class="flex items-start gap-3 p-3 rounded border border-border sm:col-span-2">
+    <input
+      type="checkbox"
+      name="enabled"
+      data-shape="bool"
+      {{if .Enabled}}checked{{end}}
+      class="w-4 h-4 mt-0.5 accent-accent"
+    />
+    <span class="flex-1">
+      <span class="block text-sm font-medium text-text">Enabled</span>
+      <span class="block mt-1 text-xs text-text-secondary">
+        New users sync within a minute, then every interval.
+      </span>
+    </span>
+  </label>
+
+  <label class="flex flex-col gap-1 text-sm">
+    <span class="font-medium text-text-secondary">Who syncs (empty whitelist)</span>
+    <select
+      name="public_users"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text"
+    >
+      <option value="nip05" {{if ne .PublicUsers "anyone"}}selected{{end}}>Authors with a valid NIP-05</option>
+      <option value="anyone" {{if eq .PublicUsers "anyone"}}selected{{end}}>Anyone who posts here</option>
+    </select>
+    <span class="text-xs text-text-secondary">
+      Only used while the whitelist is empty. "Anyone" lets any author make
+      this relay fetch and store their history.
+    </span>
+  </label>
+
+  <label class="flex items-start gap-3 text-sm">
+    <input
+      type="checkbox"
+      name="push"
+      data-shape="bool"
+      {{if .Push}}checked{{end}}
+      class="w-4 h-4 mt-0.5 accent-accent"
+    />
+    <span class="flex-1">
+      <span class="block font-medium text-text">Also push</span>
+      <span class="block mt-1 text-xs text-text-secondary">
+        Send a user's outbox relays the events of theirs this relay has and
+        those relays lack.
+      </span>
+    </span>
+  </label>
+
+  <label class="flex flex-col gap-1 text-sm">
+    <span class="font-medium text-text-secondary">Kinds</span>
+    <textarea
+      name="kinds"
+      data-shape="ints"
+      rows="3"
+      placeholder="one kind per line; empty means every kind"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    >{{range .Kinds}}{{.}}
+{{end}}</textarea>
+  </label>
+
+  <div class="grid gap-4">
+    <label class="flex flex-col gap-1 text-sm">
+      <span class="font-medium text-text-secondary">History (days)</span>
+      <input
+        type="number"
+        name="since_days"
+        data-shape="number"
+        min="0"
+        step="1"
+        value="{{.SinceDays}}"
+        class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+      />
+      <span class="text-xs text-text-secondary">
+        0 syncs all history. With event purge on, events older than its
+        keep interval aren't synced, except profiles and relay lists when
+        the purge keeps replaceable events.
+      </span>
+    </label>
+    <label class="flex flex-col gap-1 text-sm">
+      <span class="font-medium text-text-secondary">Max events per user</span>
+      <input
+        type="number"
+        name="max_events_per_user"
+        data-shape="number"
+        min="1"
+        step="1"
+        value="{{.MaxEventsPerUser}}"
+        class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+      />
+    </label>
+    <label class="flex flex-col gap-1 text-sm">
+      <span class="font-medium text-text-secondary">Interval (hours)</span>
+      <input
+        type="number"
+        name="interval_hours"
+        data-shape="number"
+        min="1"
+        step="1"
+        value="{{.IntervalHours}}"
+        class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+      />
+    </label>
+  </div>
+</form>
+{{end}}
+{{end}}

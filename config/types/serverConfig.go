@@ -21,7 +21,7 @@ type DatabaseConfig struct {
 	// Kinds whose content is tokenized for NIP-50 search. Omitted = 0, 1,
 	// 30023. An explicit empty list disables the text index. Only affects
 	// events stored after the change; restart to apply.
-	FulltextKinds []int `yaml:"fulltext_kinds,omitempty" json:"fulltext_kinds,omitempty"`
+	FulltextKinds IntList `yaml:"fulltext_kinds,omitempty" json:"fulltext_kinds"`
 }
 
 // ServerSettings is the HTTP server block (timeouts, connection
@@ -40,7 +40,7 @@ type ServerSettings struct {
 	MaxFiltersPerReq int `yaml:"max_filters_per_req" json:"max_filters_per_req"`
 	// TrustedProxies are the peers whose X-Forwarded-For is believed (CIDRs or
 	// addresses). Unset: loopback and private ranges. Empty list: none.
-	TrustedProxies []string `yaml:"trusted_proxies,omitempty" json:"trusted_proxies,omitempty"`
+	TrustedProxies StringList `yaml:"trusted_proxies,omitempty" json:"trusted_proxies"`
 }
 
 // BackupRelayConfig is the upstream-mirror destination. Same
@@ -71,4 +71,5 @@ type ServerConfig struct {
 	EventPurge           EventPurgeConfig     `yaml:"event_purge" json:"event_purge"`
 	EventTimeConstraints EventTimeConstraints `yaml:"event_time_constraints" json:"event_time_constraints"`
 	BackupRelay          BackupRelayConfig    `yaml:"backup_relay" json:"backup_relay"`
+	UserSync             UserSyncConfig       `yaml:"user_sync" json:"user_sync"`
 }

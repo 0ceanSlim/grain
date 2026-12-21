@@ -277,8 +277,8 @@ func (pc *PubkeyCache) IsWhitelistedForValidation(pubkey string) bool {
 		return false
 	}
 
-	// If pubkey whitelist is disabled, all pubkeys are considered valid
-	if !whitelistCfg.PubkeyWhitelist.Enabled {
+	// With the gate off, all pubkeys are considered valid
+	if !WhitelistEnforced(whitelistCfg) {
 		return true
 	}
 

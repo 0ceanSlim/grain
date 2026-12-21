@@ -42,8 +42,10 @@ func assertStaged(t *testing.T, env *nip86Reply) {
 	if ok, _ := r["ok"].(bool); !ok {
 		t.Fatalf("result missing ok:true: %v", r)
 	}
-	if rp, _ := r["restart_pending"].(bool); !rp {
-		t.Fatalf("result missing restart_pending:true: %v", r)
+	// restart_pending is false for sections read live (whitelist,
+	// blacklist, auth, time constraints), true for the rest.
+	if _, ok := r["restart_pending"].(bool); !ok {
+		t.Fatalf("result missing restart_pending: %v", r)
 	}
 }
 
@@ -151,10 +153,28 @@ func TestNIP86_GrainUpdateResourceLimits(t *testing.T) {
 func TestNIP86_GrainUpdateEventTimeConstraints(t *testing.T) {
 	owner := tests.NewDeterministicKeypair(tests.NIP86OwnerSeed)
 	payload := map[string]any{
-		"min_created_at": 1577836800.0,
+		"min_created_at":        1577836800.0,
+		"max_created_at_string": "now+10m",
 	}
 	_, env := callNIP86(t, owner, "grain_updateeventtimeconstraints", []any{payload})
 	assertStaged(t, env)
+
+	// The values must land, not decode to zero and wipe the bounds.
+	resp, err := http.Get(nip86URL + "api/v1/relay/config/event_time_constraints")
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		MinCreatedAt       int64  `json:"min_created_at"`
+		MaxCreatedAtString string `json:"max_created_at_string"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode read back: %v", err)
+	}
+	if got.MinCreatedAt != 1577836800 || got.MaxCreatedAtString != "now+10m" {
+		t.Fatalf("read back %+v, want 1577836800 / now+10m", got)
+	}
 }
 
 func TestNIP86_GrainUpdateServer(t *testing.T) {
@@ -338,6 +358,8 @@ func TestNIP86_SupportedMethodsIncludesGrainExtensions(t *testing.T) {
 		"grain_updateeventtimeconstraints",
 		"grain_updatewhitelistconfig",
 		"grain_updateblacklistconfig",
+		"grain_updateusersync",
+		"grain_updatedatabase",
 		"grain_reloadconfig",
 		"grain_refreshcache",
 		"grain_whitelistconfig",

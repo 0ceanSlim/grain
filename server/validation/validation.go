@@ -39,7 +39,6 @@ func CheckBlacklistAndWhitelistCached(evt noatr.Event) Result {
 // CheckRateAndSizeLimits checks if an event passes per-client rate limits
 // and global size limits.
 func CheckRateAndSizeLimits(client noatr.ClientInterface, evt noatr.Event, eventSize int) Result {
-	sizeLimiter := config.GetSizeLimiter()
 	category := utils.DetermineEventCategory(evt.Kind)
 
 	if allowed, msg := client.AllowEvent(evt.Kind, category); !allowed {
@@ -50,6 +49,13 @@ func CheckRateAndSizeLimits(client noatr.ClientInterface, evt noatr.Event, event
 		return Result{Valid: false, Message: msg}
 	}
 
+	return CheckSizeLimits(evt, eventSize)
+}
+
+// CheckSizeLimits applies the size and content-length limits alone, for
+// events that arrive without a client connection (user sync).
+func CheckSizeLimits(evt noatr.Event, eventSize int) Result {
+	sizeLimiter := config.GetSizeLimiter()
 	if allowed, msg := sizeLimiter.AllowSize(evt.Kind, eventSize); !allowed {
 		log.Validation().Info("Event rejected by size limiter",
 			"event_id", evt.ID,

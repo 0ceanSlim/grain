@@ -47,7 +47,7 @@
     />
     <span class="text-xs text-text-secondary">
       Max time to read a single WebSocket frame from a client.
-      Too low rejects legitimate slow uploads.
+      Too low rejects legitimate slow uploads. <span class="font-mono">0</span> uses the default (10).
     </span>
   </label>
 
@@ -64,7 +64,7 @@
     />
     <span class="text-xs text-text-secondary">
       Max time to send a frame to a client. Slow consumers hit
-      this and get disconnected.
+      this and get disconnected. <span class="font-mono">0</span> uses the default (10).
     </span>
   </label>
 
@@ -80,8 +80,8 @@
       class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
     />
     <span class="text-xs text-text-secondary">
-      Connection-level inactivity timeout. <span class="font-mono">0</span> disables.
-      Long-lived subscriptions need a generous value (20 min is typical).
+      Connection-level inactivity timeout. <span class="font-mono">0</span> uses the
+      default (300). Long-lived subscriptions need a generous value (20 min is typical).
     </span>
   </label>
 
@@ -117,6 +117,7 @@
     <span class="text-xs text-text-secondary">
       Most clients open a handful at most (one per filter shape);
       10 is generous. Lower if individual clients are abusing.
+      <span class="font-mono">0</span> uses the default (10).
     </span>
   </label>
 
@@ -134,7 +135,7 @@
     <span class="text-xs text-text-secondary">
       Cap applied to a REQ filter that doesn't specify a
       <span class="font-mono">limit</span> field. Stops greedy clients from
-      asking for the whole DB.
+      asking for the whole DB. <span class="font-mono">0</span> uses the default (500).
     </span>
   </label>
 
@@ -155,5 +156,49 @@
       connection-storm attacks.
     </span>
   </label>
+
+  <label class="flex flex-col gap-1 text-sm">
+    <span class="font-medium text-text-secondary">Max filters per REQ</span>
+    <input
+      type="number"
+      name="max_filters_per_req"
+      data-shape="number"
+      min="0"
+      step="1"
+      value="{{.MaxFiltersPerReq}}"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    />
+    <span class="text-xs text-text-secondary">
+      Most filter objects one REQ or COUNT may carry.
+      <span class="font-mono">0</span> keeps the current value (default 32).
+    </span>
+  </label>
+
+  <div class="flex flex-col gap-2 text-sm sm:col-span-2">
+    <span class="font-medium text-text-secondary">Trusted proxies</span>
+    <label class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        aria-label="Use the default"
+        data-default-for="trusted_proxies"
+        {{if .TrustedProxies.IsZero}}checked{{end}}
+        class="w-4 h-4 accent-accent"
+      />
+      <span class="text-text">Default: loopback and private ranges</span>
+    </label>
+    <textarea
+      name="trusted_proxies"
+      data-shape="lines"
+      rows="3"
+      placeholder="one CIDR or address per line; empty trusts no proxy"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    >{{range .TrustedProxies}}{{.}}
+{{end}}</textarea>
+    <span class="text-xs text-text-secondary">
+      Peers whose X-Forwarded-For header is believed for the client's IP
+      (rate limits, IP bans). An empty list trusts none: use that when
+      nothing sits in front of the relay.
+    </span>
+  </div>
 </form>
 {{end}}
