@@ -55,7 +55,6 @@ type Client struct {
 	cork *corkConn
 
 	// Timeout configuration
-	readTimeout  time.Duration // Per-message read timeout
 	writeTimeout time.Duration // Per-message write timeout
 	idleTimeout  time.Duration // Connection idle timeout
 	idleClosing  atomic.Bool   // set once the idle sweep starts closing it
@@ -223,7 +222,6 @@ func ClientHandler(ws *websocket.Conn) {
 		cork:          corkFrom(ws.Request().Context()),
 
 		// Configure timeouts from config
-		readTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
 		writeTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,
 		idleTimeout:  time.Duration(cfg.Server.IdleTimeout) * time.Second,
 		lastActivity: time.Now(),
@@ -258,7 +256,6 @@ func ClientHandler(ws *websocket.Conn) {
 		"client_id", client.id,
 		"ip", ip,
 		"user_agent", userAgent,
-		"read_timeout_sec", cfg.Server.ReadTimeout,
 		"write_timeout_sec", cfg.Server.WriteTimeout,
 		"idle_timeout_sec", cfg.Server.IdleTimeout,
 		"connections", connectionCount)
@@ -844,6 +841,14 @@ func clientReader(client *Client) {
 			"reason", reason)
 	}
 
+	// No read deadline while waiting for a message. A client that
+	// subscribes and then says nothing is still a client: it used to be
+	// dropped after read_timeout, because the deadline covered the wait
+	// as well as the read. Silence is idle_timeout's job (the connection
+	// manager's sweep). Clear the deadline net/http set for the upgrade
+	// request, which outlives the hijack.
+	ws.SetReadDeadline(time.Time{})
+
 	for {
 		// Check if context is cancelled
 		select {
@@ -854,28 +859,8 @@ func clientReader(client *Client) {
 		default:
 		}
 
-		// Set read deadline if timeout is configured
-		if client.readTimeout > 0 {
-			deadline := time.Now().Add(client.readTimeout)
-			if err := ws.SetReadDeadline(deadline); err != nil {
-				if !isConnectionClosed(err) {
-					log.RelayClient().Error("Failed to set read deadline",
-						"client_id", client.id,
-						"timeout_sec", int(client.readTimeout.Seconds()),
-						"error", err)
-				}
-				return
-			}
-		}
-
 		var chunk string
 		err := websocket.Message.Receive(ws, &chunk)
-
-		// Clear read deadline after operation
-		if client.readTimeout > 0 {
-			ws.SetReadDeadline(time.Time{}) // Clear deadline
-		}
-
 		if err != nil {
 			handleReadError(err, client)
 			return
@@ -1032,8 +1017,7 @@ func handleReadError(err error, client *Client) {
 			"client_id", clientID)
 	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 		log.RelayClient().Info("Client read timeout",
-			"client_id", clientID,
-			"timeout_sec", int(client.readTimeout.Seconds()))
+			"client_id", clientID)
 	} else if isConnectionClosed(err) {
 		log.RelayClient().Debug("Connection closed during read",
 			"client_id", clientID)

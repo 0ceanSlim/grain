@@ -15,7 +15,7 @@ database:
 
 server:
   port: :8187
-  read_timeout: 60
+  read_timeout: 2 # short on purpose: TestQuietSubscriberOutlivesReadTimeout
   write_timeout: 20
   idle_timeout: 1200
   max_subscriptions_per_client: 10

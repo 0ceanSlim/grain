@@ -378,9 +378,9 @@ server:
 
 **Read Timeout (`read_timeout`)**
 
-- Purpose: Maximum time to wait for a message from client
+- Purpose: Maximum time to read an HTTP request, the websocket upgrade included
 - Default: 60 seconds
-- Tuning: Lower for faster client detection, higher for slow connections
+- It doesn't limit how long a websocket client can stay quiet. A client that subscribes and waits is fine; `idle_timeout` covers silence.
 
 **Write Timeout (`write_timeout`)**
 
@@ -390,9 +390,9 @@ server:
 
 **Idle Timeout (`idle_timeout`)**
 
-- Purpose: Close connections with no activity
+- Purpose: Close websocket connections that have sent nothing for this long
 - Default: 1200 seconds (20 minutes)
-- Special: Set to 0 to disable idle timeout completely
+- Special: Set to 0 to disable idle timeout completely. Connections whose peer vanished without closing then stay open until a write to them fails.
 
 #### Subscription Management
 

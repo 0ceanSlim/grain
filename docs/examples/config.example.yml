@@ -74,9 +74,9 @@ client:
 
 server:
   port: :8181
-  read_timeout: 60 # Timeout for reading a single WebSocket message from client
+  read_timeout: 60 # Timeout for reading an HTTP request, the websocket upgrade included. Quiet websocket clients are idle_timeout's job.
   write_timeout: 20 # Timeout for writing a single WebSocket message to client
-  idle_timeout: 1200 # Connection-level timeout for inactive clients (in seconds); 0 disables.
+  idle_timeout: 1200 # Close websocket clients that have sent nothing for this many seconds; 0 disables.
   max_connections: 100 # Hard cap on concurrent WebSocket clients. 0 disables the gate. Without this set, the relay accepts unlimited connections — set it on every production deployment.
   max_subscriptions_per_client: 10
   implicit_req_limit: 500 # Default limit applied to REQ when no limit is specified
