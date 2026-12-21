@@ -58,7 +58,7 @@ type Client struct {
 	writeTimeout time.Duration // Per-message write timeout
 	idleTimeout  time.Duration // Connection idle timeout
 	idleClosing  atomic.Bool   // set once the idle sweep starts closing it
-	lastActivity time.Time     // Last message activity
+	lastActivity time.Time     // last message from the client; see lastSeen
 
 	// Context for cancellation
 	ctx    context.Context
@@ -82,6 +82,10 @@ type Client struct {
 	messagesSent int64
 	mu           sync.RWMutex // Protects lastActivity
 }
+
+// pingMsg queued on a client's outQueue asks writeLoop for a ping frame.
+// Real messages are never nil.
+var pingMsg []byte
 
 // clientOutgoingBuffer is the per-client outbound queue capacity. 1024
 // leaves headroom for both REQ historical-fulfillment runs (up to
@@ -269,28 +273,48 @@ func ClientHandler(ws *websocket.Conn) {
 	clientReader(client)
 }
 
-// closeIfIdle closes the connection if it has been idle past its idle
-// timeout, telling the client why. The connection manager's sweep calls
-// it for every connection.
-func (c *Client) closeIfIdle(now time.Time) {
-	if c.idleTimeout <= 0 || c.ctx.Err() != nil {
+// checkIdle is the idle sweep's look at one connection. A client that
+// has sent nothing for pingAfter gets a ping; one that has sent nothing,
+// not even a pong, past its idle timeout is closed, with a notice saying
+// why. Live clients answer pings on their own (browsers and websocket
+// libraries do), so a quiet subscriber stays as long as it likes and only
+// a dead or broken peer reaches the timeout. The pings also keep proxies
+// in front of the relay from cutting quiet connections.
+func (c *Client) checkIdle(now time.Time, pingAfter time.Duration) {
+	if c.ctx.Err() != nil || c.idleClosing.Load() {
 		return
 	}
+	idle := now.Sub(c.lastSeen())
+	if c.idleTimeout > 0 && idle > c.idleTimeout && c.idleClosing.CompareAndSwap(false, true) {
+		log.RelayClient().Info("Closing idle connection",
+			"client_id", c.id,
+			"idle_duration_sec", int(idle.Seconds()),
+			"idle_timeout_sec", int(c.idleTimeout.Seconds()))
+		go func() {
+			// Best effort notice, then close.
+			c.sendNoticeNoTimeout("Connection closed due to inactivity")
+			c.CloseClient()
+		}()
+		return
+	}
+	if idle >= pingAfter {
+		// A full queue means writes are in flight already; skip the ping.
+		c.out.tryPush(pingMsg)
+	}
+}
+
+// lastSeen is when the client last sent anything: a message, or any
+// bytes at all (pongs included) when the connection is a corkConn.
+func (c *Client) lastSeen() time.Time {
 	c.mu.RLock()
-	idle := now.Sub(c.lastActivity)
+	t := c.lastActivity
 	c.mu.RUnlock()
-	if idle <= c.idleTimeout || !c.idleClosing.CompareAndSwap(false, true) {
-		return
+	if c.cork != nil {
+		if r := c.cork.LastRead(); r.After(t) {
+			t = r
+		}
 	}
-	log.RelayClient().Info("Closing idle connection",
-		"client_id", c.id,
-		"idle_duration_sec", int(idle.Seconds()),
-		"idle_timeout_sec", int(c.idleTimeout.Seconds()))
-	go func() {
-		// Best effort notice, then close.
-		c.sendNoticeNoTimeout("Connection closed due to inactivity")
-		c.CloseClient()
-	}()
+	return t
 }
 
 // updateActivity updates the last activity timestamp
@@ -445,8 +469,9 @@ func (c *Client) writeLoop() {
 			go c.CloseClient()
 			return
 		}
-		// Update stats only on successful delivery.
-		c.updateActivity()
+		// Update stats only on successful delivery. A write isn't
+		// activity: it can succeed into the kernel's buffer for a peer
+		// that's long gone. Only what the client sends counts.
 		atomic.AddInt64(&c.messagesSent, int64(sent))
 		atomic.AddInt64(&totalMessagesSent, int64(sent))
 	}
@@ -461,13 +486,16 @@ const writeBatchMax = 256
 // corkable (see corkConn). It returns how many messages it wrote.
 func (c *Client) writeBatch(first []byte) (int, error) {
 	if c.cork == nil {
-		return 1, c.writeOne(first)
+		if err := c.writeOne(first); err != nil {
+			return 0, err
+		}
+		return countMsg(first), nil
 	}
 	c.cork.Cork()
 	sent := 0
 	err := c.writeOne(first)
 	if err == nil {
-		sent = 1
+		sent = countMsg(first)
 	}
 drain:
 	for err == nil && sent < writeBatchMax {
@@ -476,13 +504,21 @@ drain:
 			break drain
 		}
 		if err = c.writeOne(msg); err == nil {
-			sent++
+			sent += countMsg(msg)
 		}
 	}
 	if ferr := c.uncork(); err == nil {
 		err = ferr
 	}
 	return sent, err
+}
+
+// countMsg is 1 for a message and 0 for a ping, which isn't one.
+func countMsg(msg []byte) int {
+	if msg == nil {
+		return 0
+	}
+	return 1
 }
 
 // uncork flushes the corked frames under the write deadline.
@@ -504,7 +540,7 @@ func (c *Client) uncork() error {
 }
 
 // writeOne does the synchronous wire write for a single already-marshalled
-// message. Only writeLoop should call this. Returns an error if the write
+// message, or a ping frame when jsonMsg is pingMsg (nil). Only writeLoop should call this. Returns an error if the write
 // failed in a way that should terminate the connection.
 func (c *Client) writeOne(jsonMsg []byte) error {
 	if c.writeTimeout > 0 {
@@ -521,7 +557,16 @@ func (c *Client) writeOne(jsonMsg []byte) error {
 		}
 	}
 
-	err := websocket.Message.Send(c.ws, string(jsonMsg))
+	var err error
+	if jsonMsg == nil {
+		// A ping. ws.Write sends a frame of ws.PayloadType, which nothing
+		// else here uses: messages go through websocket.Message.Send.
+		c.ws.PayloadType = websocket.PingFrame
+		_, err = c.ws.Write(nil)
+		c.ws.PayloadType = websocket.TextFrame
+	} else {
+		err = websocket.Message.Send(c.ws, string(jsonMsg))
+	}
 
 	if c.writeTimeout > 0 {
 		c.ws.SetWriteDeadline(time.Time{})

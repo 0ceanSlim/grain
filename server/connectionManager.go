@@ -3,6 +3,8 @@ package server
 import (
 	"sync"
 	"time"
+
+	"github.com/0ceanslim/grain/config"
 )
 
 // ConnectionManager tracks open connections.
@@ -25,27 +27,38 @@ var connManager = &ConnectionManager{
 
 // RegisterConnection adds a connection to the manager.
 func (cm *ConnectionManager) RegisterConnection(client *Client) {
-	idleSweepOnce.Do(func() { go cm.sweepIdle(idleSweepInterval) })
+	idleSweepOnce.Do(func() { go cm.sweepIdle() })
 
 	cm.mu.Lock()
 	cm.connections[client] = time.Now()
 	cm.mu.Unlock()
 }
 
-// idleSweepInterval is how often idle connections are looked for, so a
-// connection closes at most this long after its idle timeout passes.
-const idleSweepInterval = 30 * time.Second
+// sweepInterval is how often the idle sweep runs for an idle timeout:
+// a quarter of it, between 1 and 30 seconds. A quiet client is pinged
+// about this often, so a live one answers several times before its
+// timeout, and a dead one closes at most this long after its timeout.
+// With the 120 s default that's every 30 s, which also keeps proxies
+// (nginx closes a connection silent for 60 s by default) from cutting
+// quiet subscribers.
+func sweepInterval(idleTimeout time.Duration) time.Duration {
+	if idleTimeout <= 0 {
+		return 30 * time.Second
+	}
+	return min(max(idleTimeout/4, time.Second), 30*time.Second)
+}
 
 var idleSweepOnce sync.Once
 
-// sweepIdle closes connections idle past their timeout, forever. One
+// sweepIdle pings quiet connections and closes dead ones, forever. One
 // sweep for every connection replaces a goroutine and a ticker each
-// (#117).
-func (cm *ConnectionManager) sweepIdle(every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+// (#117). The interval follows the current idle_timeout, so a reload
+// takes effect at the next sweep.
+func (cm *ConnectionManager) sweepIdle() {
 	var batch []*Client
-	for now := range ticker.C {
+	for {
+		every := sweepInterval(currentIdleTimeout())
+		now := <-time.After(every)
 		cm.mu.Lock()
 		batch = batch[:0]
 		for c := range cm.connections {
@@ -53,10 +66,18 @@ func (cm *ConnectionManager) sweepIdle(every time.Duration) {
 		}
 		cm.mu.Unlock()
 		for _, c := range batch {
-			c.closeIfIdle(now)
+			c.checkIdle(now, every/2)
 		}
 		clear(batch)
 	}
+}
+
+// currentIdleTimeout is idle_timeout from the live config.
+func currentIdleTimeout() time.Duration {
+	if cfg := config.GetConfig(); cfg != nil {
+		return time.Duration(cfg.Server.IdleTimeout) * time.Second
+	}
+	return 0
 }
 
 // RemoveConnection removes a connection from tracking

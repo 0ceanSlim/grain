@@ -58,8 +58,8 @@ func TestEventPurge_CategoryGate(t *testing.T) {
 	late := publish(1, "late arrival, should be kept", now-20*3600)
 	pub.Close()
 
-	// Each check opens its own connection: the relay's 60s read timeout
-	// closes an idle one.
+	// Each check opens its own connection, so none waits through the
+	// sweep interval with an open subscription.
 	count := func(id string) int {
 		client := tests.NewTestClientAt(t, tests.EventPurgeRelayURL)
 		defer client.Close()

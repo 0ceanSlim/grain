@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,28 @@ type corkConn struct {
 	mu     sync.Mutex
 	corked bool
 	buf    []byte
+
+	// lastRead is when bytes last arrived, in unix nanoseconds. It sees
+	// the pongs golang.org/x/net/websocket answers and discards inside
+	// Receive, so the idle sweep can tell a quiet client from a dead one.
+	lastRead atomic.Int64
+}
+
+// Read reads from the connection and notes when bytes arrived.
+func (c *corkConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.lastRead.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// LastRead returns when bytes last arrived, or the zero time if none have.
+func (c *corkConn) LastRead() time.Time {
+	if ns := c.lastRead.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
 }
 
 // corkFlushAt is the most a corked connection holds before writing

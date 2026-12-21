@@ -46,8 +46,8 @@ func ValidateAndApplyDefaults(cfg *cfgType.ServerConfig) (warnings []string, err
 		warnings = append(warnings, "server.write_timeout was 0, defaulting to 10")
 	}
 	if cfg.Server.IdleTimeout == 0 {
-		cfg.Server.IdleTimeout = 300
-		warnings = append(warnings, "server.idle_timeout was 0, defaulting to 300")
+		cfg.Server.IdleTimeout = 120
+		warnings = append(warnings, "server.idle_timeout was 0, defaulting to 120")
 	}
 	if cfg.Server.MaxSubscriptionsPerClient == 0 {
 		cfg.Server.MaxSubscriptionsPerClient = 10

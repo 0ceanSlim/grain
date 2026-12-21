@@ -17,7 +17,7 @@ server:
   port: :8187
   read_timeout: 2 # short on purpose: TestQuietSubscriberOutlivesReadTimeout
   write_timeout: 20
-  idle_timeout: 1200
+  idle_timeout: 3 # short on purpose: TestQuietSubscriberOutlivesReadTimeout, TestUnansweredPingsClose
   max_subscriptions_per_client: 10
   implicit_req_limit: 500
 

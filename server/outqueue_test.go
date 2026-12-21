@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -101,20 +102,64 @@ func TestOutQueue_ConcurrentPushers(t *testing.T) {
 	wg.Wait()
 }
 
-// The idle sweep closes a connection idle past its timeout, once, and
-// leaves an active one alone.
-func TestCloseIfIdle(t *testing.T) {
+// The idle sweep pings a quiet connection, leaves a recent one alone,
+// and closes one silent past its timeout, once.
+func TestCheckIdle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := &Client{id: "idle", ctx: ctx, cancel: cancel, out: newOutQueue(1),
-		idleTimeout: time.Minute, lastActivity: time.Now()}
-	c.closeIfIdle(time.Now())
-	if c.idleClosing.Load() {
-		t.Fatal("closed an active connection")
+	now := time.Now()
+	c := &Client{id: "idle", ctx: ctx, cancel: cancel, out: newOutQueue(4),
+		idleTimeout: time.Minute, lastActivity: now}
+
+	c.checkIdle(now.Add(5*time.Second), 15*time.Second)
+	if c.out.len() != 0 || c.idleClosing.Load() {
+		t.Fatal("pinged or closed a client heard from 5 s ago")
 	}
-	c.closeIfIdle(time.Now().Add(2 * time.Minute))
+	c.checkIdle(now.Add(20*time.Second), 15*time.Second)
+	if msg, ok := c.out.tryPop(); !ok || msg != nil {
+		t.Fatalf("quiet client not pinged: %q %v", msg, ok)
+	}
+	if c.idleClosing.Load() {
+		t.Fatal("closed a client inside its timeout")
+	}
+	c.checkIdle(now.Add(2*time.Minute), 15*time.Second)
 	if !c.idleClosing.Load() {
-		t.Fatal("left an idle connection open")
+		t.Fatal("left a dead connection open")
+	}
+}
+
+// Bytes read on the connection, a pong say, count as the client being
+// there even when no message arrived.
+func TestLastSeenCountsReads(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	cc := &corkConn{Conn: a}
+	old := time.Now().Add(-time.Hour)
+	c := &Client{cork: cc, lastActivity: old}
+	if !c.lastSeen().Equal(old) {
+		t.Fatalf("lastSeen = %v before any read", c.lastSeen())
+	}
+	go b.Write([]byte{0x8a, 0x00}) // a pong
+	if _, err := cc.Read(make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(c.lastSeen()) > time.Second {
+		t.Fatalf("lastSeen = %v after a read", c.lastSeen())
+	}
+}
+
+func TestSweepInterval(t *testing.T) {
+	for in, want := range map[time.Duration]time.Duration{
+		0:                30 * time.Second,
+		2 * time.Second:  time.Second,
+		20 * time.Second: 5 * time.Second,
+		2 * time.Minute:  30 * time.Second,
+		time.Hour:        30 * time.Second,
+	} {
+		if got := sweepInterval(in); got != want {
+			t.Errorf("sweepInterval(%v) = %v, want %v", in, got, want)
+		}
 	}
 }
 

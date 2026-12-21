@@ -367,7 +367,7 @@ server:
   port: ":8181" # Listen port
   read_timeout: 60 # WebSocket read timeout (seconds)
   write_timeout: 20 # WebSocket write timeout (seconds)
-  idle_timeout: 1200 # Connection idle timeout (seconds)
+  idle_timeout: 120 # Dead connection timeout (seconds)
   max_subscriptions_per_client: 10 # Maximum concurrent subscriptions
   implicit_req_limit: 500 # Default REQ limit when none specified
   max_filters_per_req: 32 # Filter objects allowed in one REQ or COUNT
@@ -380,7 +380,7 @@ server:
 
 - Purpose: Maximum time to read an HTTP request, the websocket upgrade included
 - Default: 60 seconds
-- It doesn't limit how long a websocket client can stay quiet. A client that subscribes and waits is fine; `idle_timeout` covers silence.
+- It doesn't limit how long a websocket client can stay quiet. A client that subscribes and waits is fine.
 
 **Write Timeout (`write_timeout`)**
 
@@ -390,9 +390,11 @@ server:
 
 **Idle Timeout (`idle_timeout`)**
 
-- Purpose: Close websocket connections that have sent nothing for this long
-- Default: 1200 seconds (20 minutes)
-- Special: Set to 0 to disable idle timeout completely. Connections whose peer vanished without closing then stay open until a write to them fails.
+- Purpose: Close websocket connections whose client is gone
+- Default: 120 seconds (also used when set to 0)
+- The relay pings any client it hasn't heard from in a while, every quarter of `idle_timeout` (at most every 30 seconds). Browsers and websocket libraries answer pings on their own, and anything a client sends, pongs included, counts. So a client that subscribes and waits stays connected as long as it likes. Only a client that has vanished, or never answers pings, reaches the timeout.
+- The pings also keep a reverse proxy in front of grain from closing quiet connections. nginx closes one that's silent for 60 seconds by default, Cloudflare after 100.
+- It doesn't close live clients that hold a connection without saying anything. `max_connections` and the per-IP limits cover that.
 
 #### Subscription Management
 
