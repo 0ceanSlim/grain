@@ -442,6 +442,26 @@ func UpdateUserSyncConfig(us cfgType.UserSyncConfig) error {
 	return saveServerConfig(*c)
 }
 
+// UpdateMetricsConfig stages the metrics block. The /metrics listener
+// starts, moves or stops on the next reload.
+func UpdateMetricsConfig(m cfgType.MetricsConfig) error {
+	m.Listen = strings.TrimSpace(m.Listen)
+	if m.Listen == "" {
+		m.Listen = cfgType.DefaultMetricsListen
+	}
+	if err := ValidateListenAddr(m.Listen); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	ConfigMu.Lock()
+	defer ConfigMu.Unlock()
+	c := GetConfig()
+	if c == nil {
+		return fmt.Errorf("config not loaded")
+	}
+	c.Metrics = m
+	return saveServerConfig(*c)
+}
+
 // UpdateDatabaseConfig stages the database block. nostrdb opens with it,
 // so every field applies on the next reload, and fulltext_kinds only
 // affects events stored from then on. A path change points the relay at

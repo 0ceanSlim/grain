@@ -12,6 +12,7 @@ import (
 	cfgType "github.com/0ceanslim/grain/config/types"
 	"github.com/0ceanslim/grain/server/db/nostrdb"
 	"github.com/0ceanslim/grain/server/handlers/response"
+	"github.com/0ceanslim/grain/server/metrics"
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/utils"
 	"github.com/0ceanslim/grain/server/utils/log"
@@ -56,7 +57,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(eventBytes, &named) == nil && named.ID != "" {
-			response.SendOK(client, named.ID, false, "invalid: malformed event")
+			rejectEvent(client, named.ID, "invalid: malformed event")
 			return
 		}
 		response.SendNotice(client, "Error unmarshaling event data")
@@ -70,7 +71,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	if cfg.Auth.Required {
 		if !IsAuthenticated(client) {
 			log.Event().Info("EVENT rejected: authentication required", "event_id", evt.ID)
-			response.SendOK(client, evt.ID, false, "auth-required: authentication is required to use this relay")
+			rejectEvent(client, evt.ID, "auth-required: authentication is required to use this relay")
 			return
 		}
 	}
@@ -83,27 +84,27 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 		if authedPubkey == "" {
 			log.Event().Info("EVENT rejected: protected event requires authentication (NIP-70)",
 				"event_id", evt.ID, "pubkey", evt.PubKey)
-			response.SendOK(client, evt.ID, false, "auth-required: this event is protected and requires authentication")
+			rejectEvent(client, evt.ID, "auth-required: this event is protected and requires authentication")
 			return
 		}
 		if authedPubkey != evt.PubKey {
 			log.Event().Info("EVENT rejected: protected event author mismatch (NIP-70)",
 				"event_id", evt.ID, "event_pubkey", evt.PubKey, "authed_pubkey", authedPubkey)
-			response.SendOK(client, evt.ID, false, "restricted: protected events may only be published by their author")
+			rejectEvent(client, evt.ID, "restricted: protected events may only be published by their author")
 			return
 		}
 	}
 
 	if cfg == nil {
 		log.Event().Error("Failed to get server configuration")
-		response.SendOK(client, evt.ID, false, "error: internal server error")
+		rejectEvent(client, evt.ID, "error: internal server error")
 		return
 	}
 
 	// Validate event timestamps
 	if !validation.ValidateEventTimestamp(evt, cfg) {
 		log.Event().Warn("Invalid timestamp for event", "event_id", evt.ID)
-		response.SendOK(client, evt.ID, false, "invalid: event created_at timestamp is out of allowed range")
+		rejectEvent(client, evt.ID, "invalid: event created_at timestamp is out of allowed range")
 		return
 	}
 
@@ -112,7 +113,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	// expiration tracker (see server/db/nostrdb/expiration.go).
 	if validation.IsExpired(evt, time.Now().Unix()) {
 		log.Event().Info("EVENT rejected: expired (NIP-40)", "event_id", evt.ID)
-		response.SendOK(client, evt.ID, false, "invalid: event is expired")
+		rejectEvent(client, evt.ID, "invalid: event is expired")
 		return
 	}
 
@@ -121,7 +122,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	// queued (see nostrdb's encodeForIngest), so a duplicate costs no
 	// signature check at all.
 	if !validation.CheckEventID(evt) {
-		response.SendOK(client, evt.ID, false, "invalid: event id does not match its content")
+		rejectEvent(client, evt.ID, "invalid: event id does not match its content")
 		return
 	}
 
@@ -130,7 +131,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	for _, tag := range evt.Tags {
 		if len(tag) == 0 {
 			log.Event().Info("EVENT rejected: empty tag", "event_id", evt.ID)
-			response.SendOK(client, evt.ID, false, "invalid: empty tags are not allowed")
+			rejectEvent(client, evt.ID, "invalid: empty tags are not allowed")
 			return
 		}
 	}
@@ -144,7 +145,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 			"event_id", evt.ID,
 			"pubkey", evt.PubKey,
 			"reason", result.Message)
-		response.SendOK(client, evt.ID, false, result.Message)
+		rejectEvent(client, evt.ID, result.Message)
 		return
 	}
 
@@ -156,7 +157,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 			"kind", evt.Kind,
 			"size", eventSize,
 			"reason", result.Message)
-		response.SendOK(client, evt.ID, false, result.Message)
+		rejectEvent(client, evt.ID, result.Message)
 		return
 	}
 
@@ -164,7 +165,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 	db := nostrdb.GetDB()
 	if db == nil {
 		log.Event().Error("Database not available", "event_id", evt.ID)
-		response.SendOK(client, evt.ID, false, "error: database not available")
+		rejectEvent(client, evt.ID, "error: database not available")
 		return
 	}
 
@@ -174,13 +175,14 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 		log.Event().Error("Error checking for duplicate event",
 			"event_id", evt.ID,
 			"error", err)
-		response.SendOK(client, evt.ID, false, "error: internal server error during duplicate check")
+		rejectEvent(client, evt.ID, "error: internal server error during duplicate check")
 		return
 	}
 
 	if isDuplicate {
 		// NIP-01: a duplicate is already stored, so it's acked true.
 		log.Event().Info("Duplicate event detected", "event_id", evt.ID)
+		metrics.EventDuplicate()
 		response.SendOK(client, evt.ID, true, "duplicate: already have this event")
 		return
 	}
@@ -193,7 +195,7 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 		if frac := db.MapUsageFraction(); frac >= nostrdb.MapUsageRejectFraction {
 			log.Event().Error("Rejecting event: database near capacity",
 				"event_id", evt.ID, "used_pct", int(frac*100))
-			response.SendOK(client, evt.ID, false, "error: relay storage unavailable")
+			rejectEvent(client, evt.ID, "error: relay storage unavailable")
 			response.SendNotice(client, fmt.Sprintf("event %s rejected: relay storage is full", evt.ID))
 			return
 		}
@@ -221,35 +223,36 @@ func HandleEvent(client nostr.ClientInterface, message []json.RawMessage) {
 				"event_id", evt.ID,
 				"kind", evt.Kind,
 				"reason", msg)
-			response.SendOK(client, evt.ID, false, msg)
+			rejectEvent(client, evt.ID, msg)
 			return
 		}
 		log.Event().Error("Failed to store event",
 			"event_id", evt.ID,
 			"kind", evt.Kind,
 			"error", storeErr)
-		response.SendOK(client, evt.ID, false, fmt.Sprintf("error: %v", storeErr))
+		rejectEvent(client, evt.ID, fmt.Sprintf("error: %v", storeErr))
 		return
 	}
 
 	// OK only once the write has committed, so a client that reads right
 	// after its OK finds the event. Waiting off the read loop keeps a
 	// client that pipelines its events from stalling on each commit.
-	go finishEvent(client, evt, pending, cfg)
+	go finishEvent(client, evt, eventSize, pending, cfg)
 }
 
 // finishEvent waits for a queued event to commit, then acks it, hands it to
 // live subscribers and forwards it to any backup relays.
-func finishEvent(client nostr.ClientInterface, evt nostr.Event, pending *nostrdb.PendingWrite, cfg *cfgType.ServerConfig) {
+func finishEvent(client nostr.ClientInterface, evt nostr.Event, size int, pending *nostrdb.PendingWrite, cfg *cfgType.ServerConfig) {
 	if err := pending.Wait(); err != nil {
 		log.Event().Error("Event write not confirmed",
 			"event_id", evt.ID,
 			"kind", evt.Kind,
 			"error", err)
-		response.SendOK(client, evt.ID, false, err.Error())
+		rejectEvent(client, evt.ID, err.Error())
 		return
 	}
 
+	metrics.EventAccepted(size)
 	response.SendOK(client, evt.ID, true, "")
 	log.Event().Info("Event stored successfully",
 		"event_id", evt.ID,
@@ -311,4 +314,11 @@ func isClientFacingReject(msg string) bool {
 		}
 	}
 	return false
+}
+
+// rejectEvent refuses a client's event with an OK false and counts it
+// under the reason its message starts with.
+func rejectEvent(client nostr.ClientInterface, id, msg string) {
+	metrics.EventRejected(msg)
+	response.SendOK(client, id, false, msg)
 }

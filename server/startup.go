@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -23,6 +22,7 @@ import (
 	"github.com/0ceanslim/grain/server/branding"
 	"github.com/0ceanslim/grain/server/db/nostrdb"
 	"github.com/0ceanslim/grain/server/handlers"
+	"github.com/0ceanslim/grain/server/metrics"
 	"github.com/0ceanslim/grain/server/utils"
 	"github.com/0ceanslim/grain/server/utils/log"
 	"github.com/0ceanslim/grain/server/validation"
@@ -101,8 +101,6 @@ func Run() error {
 	// would cycle. Atomic loads keep the call cheap.
 	startTime := time.Now()
 	relay.SetServerStatsHook(func() relay.ServerStats {
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
 		limitMB := 0
 		if c := config.GetConfig(); c != nil {
 			limitMB = c.ResourceLimits.HeapSizeMB
@@ -114,10 +112,33 @@ func Run() error {
 			Version:           Version,
 			BuildTime:         BuildTime,
 			GitCommit:         GitCommit,
-			MemHeapBytes:      int64(m.Alloc),
+			MemHeapBytes:      heapInUse(),
 			MemLimitMB:        limitMB,
 		}
 	})
+
+	// Levels for the metrics history and /metrics (#12). The counters
+	// and their history live for the whole process.
+	metrics.SetGauges(func() metrics.Gauges {
+		g := metrics.Gauges{
+			Conns:          currentConnections.Load(),
+			HeapBytes:      heapInUse(),
+			HeapLimitBytes: heapLimit(),
+			MessagesSent:   atomic.LoadInt64(&totalMessagesSent),
+			UptimeSeconds:  int64(time.Since(startTime).Seconds()),
+		}
+		if db := nostrdb.GetDB(); db != nil {
+			if used, total, ok := db.MapUsage(); ok {
+				g.DBUsedBytes, g.DBMapBytes = int64(used), int64(total)
+			}
+			g.WriteErrors = int64(db.WriteErrorCount())
+			if n, ok := relay.EventTotal(db); ok {
+				g.DBEvents = int64(n)
+			}
+		}
+		return g
+	})
+	metrics.Start(config.GetDataDir())
 
 	signal.Notify(signalChan, syscall.SIGINT, syscall.SIGTERM)
 
@@ -148,6 +169,7 @@ func Run() error {
 			log.Startup().Info("Shutting down server gracefully")
 			close(shutdownChan)         // Signal server instance to shutdown
 			time.Sleep(1 * time.Second) // Allow cleanup time
+			metrics.Flush()
 			return nil
 		}
 	}
@@ -237,6 +259,8 @@ func runServerInstance(shutdownChan <-chan struct{}, restartChan <-chan struct{}
 		log.Startup().Error("Failed to initialize subsystems", "error", err)
 		return
 	}
+
+	startMetricsListener(ctx, cfg.Metrics)
 
 	// Tear down the client subsystem on instance stop. ctx cancellation stops
 	// the periodic client goroutines; this closes the core relay pool itself,
@@ -664,4 +688,35 @@ func isHex(s string) bool {
 		}
 	}
 	return true
+}
+
+// startMetricsListener serves Prometheus /metrics on metrics.listen when
+// metrics are enabled, for this instance's lifetime: an Apply restarts it
+// with the new settings. It never shares the relay's public port.
+func startMetricsListener(ctx context.Context, mc cfgType.MetricsConfig) {
+	if !mc.Enabled {
+		return
+	}
+	srv := &http.Server{
+		Addr:              mc.Listen,
+		Handler:           metrics.Handler(metrics.BuildInfo{Version: Version, Commit: GitCommit}),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	ln, err := net.Listen("tcp", mc.Listen)
+	if err != nil {
+		log.Startup().Error("Metrics listener not started", "listen", mc.Listen, "error", err)
+		return
+	}
+	log.Startup().Info("Serving Prometheus metrics", "url", "http://"+mc.Listen+"/metrics")
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Startup().Error("Metrics listener stopped", "error", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
 }

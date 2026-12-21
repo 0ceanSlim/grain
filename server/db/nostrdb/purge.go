@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
+	"github.com/0ceanslim/grain/server/metrics"
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
@@ -125,6 +126,7 @@ func (db *NDB) PurgeOldEvents(cfg *cfgType.EventPurgeConfig, whitelistedPubkeys 
 		"arrivals_expired", expired,
 		"budget_hit", deleted >= purgeRunBudget,
 		"duration_ms", time.Since(started).Milliseconds())
+	metrics.Purged(deleted)
 
 	return deleted
 }

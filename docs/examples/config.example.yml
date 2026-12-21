@@ -88,8 +88,12 @@ server:
 
 resource_limits:
   cpu_cores: 2 # Limit the number of CPU cores the application can use
-  memory_mb: 2048 # Hard RSS cap in MB. Production grain at moderate load runs ~1GB; this leaves headroom. Raise for hosts with more RAM.
-  heap_size_mb: 1024 # Go GC heap soft target in MB. Should be roughly half of memory_mb so the runtime has room for stacks, mmap'd LMDB, etc.
+  memory_mb: 2048 # Logs a warning, once a minute at most, while the Go heap is past this. Not a cap: use the container's memory limit for that.
+  heap_size_mb: 1024 # Go's soft heap limit in MB. New connections are refused while the live heap is at 90% of it; connected clients are kept. About half of the memory grain can have.
+
+metrics:
+  enabled: false # Serve Prometheus metrics at http://<listen>/metrics. The admin page's traffic charts work either way.
+  listen: "127.0.0.1:9187" # Its own address, never the relay's port. No auth: keep it local or private.
 
 auth:
   required: false # If true, clients MUST authenticate (NIP-42) before they can read or write.

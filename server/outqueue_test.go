@@ -117,3 +117,47 @@ func TestCloseIfIdle(t *testing.T) {
 		t.Fatal("left an idle connection open")
 	}
 }
+
+// A queue holds at most maxBytes, whatever the message count, but a lone
+// message bigger than that still goes through.
+func TestOutQueue_ByteCap(t *testing.T) {
+	o := newOutQueue(1024)
+	o.maxBytes = 100
+	msg := make([]byte, 40)
+	if !o.tryPush(msg) || !o.tryPush(msg) {
+		t.Fatal("first two 40-byte messages should fit in 100 bytes")
+	}
+	if o.tryPush(msg) {
+		t.Fatal("a third would pass 100 bytes")
+	}
+	o.tryPop()
+	if !o.tryPush(msg) {
+		t.Fatal("a pop should make room")
+	}
+	o.tryPop()
+	o.tryPop()
+	if o.bytes != 0 {
+		t.Fatalf("drained queue counts %d bytes", o.bytes)
+	}
+	if !o.tryPush(make([]byte, 500)) {
+		t.Fatal("an empty queue takes one oversize message")
+	}
+	if o.tryPush(make([]byte, 1)) {
+		t.Fatal("nothing fits behind an oversize message")
+	}
+
+	// A blocking push waits for room rather than failing.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- o.push(ctx, make([]byte, 10)) }()
+	select {
+	case <-done:
+		t.Fatal("push returned while the queue was full")
+	case <-time.After(50 * time.Millisecond):
+	}
+	o.tryPop()
+	if err := <-done; err != nil {
+		t.Fatalf("push after a pop: %v", err)
+	}
+}

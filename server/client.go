@@ -15,6 +15,7 @@ import (
 
 	"github.com/0ceanslim/grain/config"
 	"github.com/0ceanslim/grain/server/handlers"
+	"github.com/0ceanslim/grain/server/metrics"
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/utils"
 	"github.com/0ceanslim/grain/server/utils/log"
@@ -100,6 +101,13 @@ type Client struct {
 // every other subscriber.
 const clientOutgoingBuffer = 1024
 
+// clientOutgoingBytes caps the bytes one client's queue holds. REQ
+// results wait for room; a broadcast that doesn't fit closes the slow
+// consumer, as a full message queue does. Without it a reader that
+// stops reading held up to 1024 events, 8 MB of 8 KB notes, and 1,000
+// such connections took a relay with a 768 MB limit down in seconds.
+const clientOutgoingBytes = 1 << 20
+
 // errClientGone is returned by SendMessageBlocking when the client's
 // context is already cancelled or the underlying websocket has been
 // torn down. Treat it as "abort, this client is done" — there is no
@@ -149,14 +157,11 @@ func PrintStats(ctx context.Context) {
 			sent := total - last
 			last = total
 
-			// Get memory statistics from connection manager
-			memStats := connManager.GetMemoryStats()
-
 			log.RelayClient().Info("Connection and message statistics",
 				"messages_sent", sent,
 				"active_connections", currentConnections.Load(),
-				"memory_used_pct", memStats["memory_used_percent"],
-				"estimated_mem_per_conn_mb", memStats["estimated_mem_per_conn_mb"])
+				"heap_mb", heapInUse()>>20,
+				"heap_limit_mb", heapLimit()>>20)
 		}
 	}
 }
@@ -185,6 +190,19 @@ func ClientHandler(ws *websocket.Conn) {
 			}
 			reserved = currentConnections.CompareAndSwap(current, current+1)
 		}
+	}
+
+	// Refuse new connections while the heap is near heap_size_mb. A
+	// burst of readers that stop reading can otherwise take the process
+	// past its container's memory limit faster than GC can help.
+	if heapNearLimit() {
+		if reserved {
+			currentConnections.Add(-1)
+		}
+		RecordRejection("memory", utils.GetClientIP(ws.Request()))
+		websocket.Message.Send(ws, `["NOTICE","error: server is low on memory, try again later"]`)
+		ws.Close()
+		return
 	}
 
 	// Create context for this client connection
@@ -227,6 +245,7 @@ func ClientHandler(ws *websocket.Conn) {
 		connectionCount = currentConnections.Add(1)
 	}
 	clientsMu.Unlock()
+	metrics.ConnOpened(connectionCount)
 
 	// Register with connection manager
 	connManager.RegisterConnection(client)
@@ -941,6 +960,7 @@ func clientReader(client *Client) {
 			log.RelayClient().Debug("Processing REQ message",
 				"client_id", client.id,
 				"message_parts", len(message))
+			metrics.Req()
 			handlers.HandleReq(client, message)
 		case "CLOSE":
 			subID := "unknown"
@@ -961,6 +981,7 @@ func clientReader(client *Client) {
 			log.RelayClient().Debug("Processing COUNT message",
 				"client_id", client.id,
 				"message_parts", len(message))
+			metrics.Count()
 			handlers.HandleCount(client, message)
 		case "PING":
 			// Application-level keepalive used by some clients (not a
@@ -980,6 +1001,7 @@ func clientReader(client *Client) {
 				"client_id", client.id)
 			switch messageType {
 			case "NEG-OPEN":
+				metrics.NegOpen()
 				handlers.HandleNegOpen(client, message)
 			case "NEG-MSG":
 				handlers.HandleNegMsg(client, message)

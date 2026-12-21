@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/0ceanslim/grain/config"
+	"github.com/0ceanslim/grain/server/metrics"
 	"github.com/0ceanslim/grain/server/utils"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
@@ -120,13 +121,14 @@ type rejectionStats struct {
 	maxConn   int
 	rateLimit int
 	blocked   int
+	memory    int
 	topIPs    map[string]int
 }
 
 var rejAgg = &rejectionStats{topIPs: make(map[string]int)}
 
 // RecordRejection bumps the appropriate counter for a rejected connection
-// attempt. category is one of: "max_conn", "rate_limit", "blocked". ip is
+// attempt. category is one of: "max_conn", "rate_limit", "blocked", "memory". ip is
 // the offending IP (may be empty if unknown — in that case the counter
 // still advances but no IP is attributed).
 func RecordRejection(category, ip string) {
@@ -139,7 +141,10 @@ func RecordRejection(category, ip string) {
 		rejAgg.rateLimit++
 	case "blocked":
 		rejAgg.blocked++
+	case "memory":
+		rejAgg.memory++
 	}
+	metrics.ConnRefused(category)
 	if ip != "" {
 		rejAgg.topIPs[ip]++
 	}
@@ -178,11 +183,11 @@ func startRejectionAggregator(ctx context.Context) {
 // (outside the lock) emits the summary WARN if anything happened.
 func emitAndReset() {
 	rejAgg.mu.Lock()
-	if rejAgg.maxConn == 0 && rejAgg.rateLimit == 0 && rejAgg.blocked == 0 {
+	if rejAgg.maxConn == 0 && rejAgg.rateLimit == 0 && rejAgg.blocked == 0 && rejAgg.memory == 0 {
 		rejAgg.mu.Unlock()
 		return
 	}
-	maxConn, rateLimit, blocked := rejAgg.maxConn, rejAgg.rateLimit, rejAgg.blocked
+	maxConn, rateLimit, blocked, memory := rejAgg.maxConn, rejAgg.rateLimit, rejAgg.blocked, rejAgg.memory
 	ips := make([]string, 0, len(rejAgg.topIPs))
 	for ip := range rejAgg.topIPs {
 		ips = append(ips, ip)
@@ -195,6 +200,7 @@ func emitAndReset() {
 	rejAgg.maxConn = 0
 	rejAgg.rateLimit = 0
 	rejAgg.blocked = 0
+	rejAgg.memory = 0
 	rejAgg.topIPs = make(map[string]int)
 	rejAgg.mu.Unlock()
 
@@ -202,6 +208,7 @@ func emitAndReset() {
 		"max_conn", maxConn,
 		"rate_limit", rateLimit,
 		"blocked", blocked,
+		"memory", memory,
 		"top_offending_ips", top)
 }
 

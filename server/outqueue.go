@@ -11,12 +11,20 @@ import (
 // channel allocates its whole buffer up front: at 1024 slots that was
 // 24 KB per connection, idle or not (#117).
 //
+// It also holds at most maxBytes of messages, so a slow reader costs a
+// bounded amount whatever the event sizes: 1024 large events could
+// otherwise hold hundreds of MB for one connection. A single message
+// bigger than maxBytes still goes through when the queue is empty.
+//
 // One goroutine pops (writeLoop); any number push.
 type outQueue struct {
 	mu    sync.Mutex
 	q     [][]byte
 	head  int
 	limit int
+
+	bytes    int // queued bytes
+	maxBytes int
 
 	ready chan struct{} // a message may be waiting
 	space chan struct{} // a slot may have opened
@@ -27,9 +35,10 @@ const outQueueKeep = 64
 
 func newOutQueue(limit int) *outQueue {
 	return &outQueue{
-		limit: limit,
-		ready: make(chan struct{}, 1),
-		space: make(chan struct{}, 1),
+		limit:    limit,
+		maxBytes: clientOutgoingBytes,
+		ready:    make(chan struct{}, 1),
+		space:    make(chan struct{}, 1),
 	}
 }
 
@@ -51,7 +60,7 @@ func (o *outQueue) len() int {
 // whether room is left after it. The caller holds o.mu.
 func (o *outQueue) enqueue(b []byte) (ok, more bool) {
 	n := len(o.q) - o.head
-	if n >= o.limit {
+	if n >= o.limit || (n > 0 && o.bytes+len(b) > o.maxBytes) {
 		return false, false
 	}
 	if o.head > 0 && len(o.q) == cap(o.q) {
@@ -61,7 +70,8 @@ func (o *outQueue) enqueue(b []byte) (ok, more bool) {
 		o.q, o.head = o.q[:n], 0
 	}
 	o.q = append(o.q, b)
-	return true, n+1 < o.limit
+	o.bytes += len(b)
+	return true, n+1 < o.limit && o.bytes < o.maxBytes
 }
 
 // tryPush queues b, or reports false when the queue is full.
@@ -111,6 +121,7 @@ func (o *outQueue) tryPop() ([]byte, bool) {
 	b := o.q[o.head]
 	o.q[o.head] = nil
 	o.head++
+	o.bytes -= len(b)
 	if o.head == len(o.q) {
 		// Drained. Keep a small array for the next message, but let a
 		// burst's big one go.

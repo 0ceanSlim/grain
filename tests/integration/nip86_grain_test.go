@@ -360,11 +360,13 @@ func TestNIP86_SupportedMethodsIncludesGrainExtensions(t *testing.T) {
 		"grain_updateblacklistconfig",
 		"grain_updateusersync",
 		"grain_updatedatabase",
+		"grain_updatemetrics",
 		"grain_reloadconfig",
 		"grain_refreshcache",
 		"grain_whitelistconfig",
 		"grain_blacklistconfig",
 		"grain_stats_overview",
+		"grain_stats_history",
 	}
 	for _, want := range required {
 		found := false

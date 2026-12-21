@@ -29,6 +29,7 @@ Comprehensive documentation for configuring your GRAIN relay server.
     - [Resource Limits](#resource-limits)
       - [CPU Management](#cpu-management)
       - [Memory Management](#memory-management)
+    - [Metrics](#metrics)
     - [Authentication (NIP-42)](#authentication-nip-42)
       - [Authentication Flow](#authentication-flow)
       - [Use Cases](#use-cases)
@@ -444,17 +445,24 @@ resource_limits:
 
 #### Memory Management
 
-**Memory Limit (`memory_mb`)**
-
-- Purpose: Overall memory monitoring and alerting
-- Behavior: Triggers garbage collection when exceeded
-- Note: This is monitoring, not enforcement
-
 **Heap Size Limit (`heap_size_mb`)**
 
-- Purpose: Go garbage collector heap limit
-- Behavior: Forces GC when heap approaches limit
-- Tuning: Set to 60-80% of available memory
+This is the one that protects the relay. It sets Go's soft memory limit, so the collector works harder as the heap nears it. It also turns on the memory gate: while the live heap is at 90% of the limit or more, new connections get a NOTICE ("server is low on memory, try again later") and are closed. Clients already connected are kept. Refusals are counted under `memory` in the traffic panel and in `/metrics`, and logged once a minute at most.
+
+- Default: unset, no limit and no gate
+- Tuning: about half of what the container or host can give grain, leaving room for stacks, C memory and LMDB's map
+- A `GOMEMLIMIT` in the environment works too; `heap_size_mb` wins when both are set
+
+**Memory Warning (`memory_mb`)**
+
+- Purpose: logs a warning, at most once a minute, while the Go heap is past this many MB
+- It doesn't limit anything. Use your container's memory limit for a hard cap.
+
+**Send queue cap**
+
+Each client's queue of messages waiting to be sent holds at most 1 MB (and 1,024 messages). A client that reads slower than the relay writes has its subscription results dropped past that, with a NOTICE, instead of piling up in memory. This is built in, not configurable.
+
+In a load test (768 MB container, `heap_size_mb: 256`, 8 KB events, `REQ limit 500`), 1,000 clients that never read used to get the relay killed for memory within 3 seconds. With the queue cap 1,000 such clients peaked at 358 MB. With the gate as well, 3,000 held at 213 MB, with 2,430 refused.
 
 #### What grain uses
 
@@ -467,6 +475,34 @@ Measured on v0.9.0 with the bench's perf config, relay on 2 cores:
 | After 1M events stored and queried | 158 MB | 56 MB |
 
 An idle connection costs about 46 KB: 24 KB of heap (most of it the websocket library's read and write buffers) and two goroutine stacks. Past that, memory is mostly LMDB's map of `data.mdb`. Those are file pages the kernel shares and can drop under pressure, and they grow with how much of the database is being read, not with `heap_size_mb`.
+
+### Metrics
+
+grain counts what it does: events accepted, duplicates and rejected (by the reason at the start of the OK message), REQs, COUNTs, NIP-77 sessions, connections opened and refused (by reason), purged events and user sync traffic. The admin page's Operations section charts them. Prometheus can scrape them too.
+
+```yaml
+metrics:
+  enabled: false # serve Prometheus metrics at http://<listen>/metrics
+  listen: "127.0.0.1:9187" # its own address, never the relay's port
+```
+
+**Traffic history**
+
+The admin charts read a history kept in `metrics.json` in the data directory. It is rolled up so it stays small:
+
+- Minutes: the last hour, in memory only
+- Hours: 30 days
+- Days: forever, about 330 bytes each, so roughly 120 KB a year
+
+The hours take a fixed 200 KB or so. The file is written every 5 minutes and on shutdown. Delete it to start the history over. Times are UTC.
+
+**Prometheus endpoint**
+
+Off by default. When on, `/metrics` is served on `listen` and nowhere else. The default address only answers on the machine itself; to scrape from elsewhere, listen on a private address or put it behind something that checks who's asking. There is no auth on it.
+
+Counters are named `grain_*_total`; levels include `grain_connections`, `grain_heap_bytes`, `grain_db_used_bytes` and `grain_db_events`. `grain_build_info` carries the version and commit as labels.
+
+Changes to `metrics` apply on Apply, like the rest of `config.yml`. The NIP-86 method `grain_stats_history` returns the history as JSON (`{"resolution": "minute" | "hour" | "day"}`).
 
 ### Authentication (NIP-42)
 

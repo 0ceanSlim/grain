@@ -1,0 +1,39 @@
+{{define "admin-metrics"}}
+<!-- Prometheus endpoint (#12). Enclosing <details> supplies
+     data-section="metrics" and data-method="grain_updatemetrics".
+     Dot is cfgType.MetricsConfig. The traffic charts in Operations
+     don't depend on this; it only turns /metrics on. -->
+<form class="grid gap-4 mt-3 sm:grid-cols-2" autocomplete="off">
+  <label class="flex items-start gap-3 sm:col-span-2 p-3 rounded bg-surface-elevated">
+    <input
+      type="checkbox"
+      name="enabled"
+      data-shape="bool"
+      {{if .Enabled}}checked{{end}}
+      class="w-4 h-4 mt-0.5 accent-accent"
+    />
+    <span class="flex-1">
+      <span class="block text-sm font-medium text-text">Serve Prometheus metrics</span>
+      <span class="block mt-1 text-xs text-text-secondary">
+        Counters and levels at <span class="font-mono">/metrics</span> on the address below,
+        never on the relay's port. The traffic charts in Operations work either way.
+      </span>
+    </span>
+  </label>
+
+  <label class="flex flex-col gap-1 text-sm sm:col-span-2">
+    <span class="font-medium text-text-secondary">Listen address</span>
+    <input
+      type="text"
+      name="listen"
+      value="{{.Listen}}"
+      placeholder="127.0.0.1:9187"
+      class="px-3 py-2 rounded bg-surface-elevated border border-border text-text font-mono"
+    />
+    <span class="text-xs text-text-secondary">
+      <span class="font-mono">host:port</span>. There is no auth on it, so keep it on
+      <span class="font-mono">127.0.0.1</span> or a private address your Prometheus can reach.
+    </span>
+  </label>
+</form>
+{{end}}

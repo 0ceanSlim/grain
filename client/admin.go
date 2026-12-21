@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/0ceanslim/grain/client/core/tools"
 	"github.com/0ceanslim/grain/client/session"
@@ -485,7 +486,7 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sections := []AdminSection{
-		{ID: "ops", Title: "Operations", Icon: "🛠️", Method: "", Config: nil},
+		{ID: "ops", Title: "Operations", Icon: "🛠️", Method: "", Config: buildTraffic(time.Now())},
 		{ID: "relay_info", Title: "Relay information", Icon: "🪪", Method: "",
 			Config: func() OpsSectionData {
 				m := utils.GetRelayMetadataCopy()
@@ -533,6 +534,7 @@ func HandleAdmin(w http.ResponseWriter, r *http.Request) {
 				KindRatePresets:     kindRatePresets,
 			}},
 		{ID: "resource_limits", Title: "Resource limits", Icon: "📦", Method: "grain_updateresourcelimits", Config: cfg.ResourceLimits},
+		{ID: "metrics", Title: "Metrics", Icon: "📈", Method: "grain_updatemetrics", Config: fileCfg.Metrics},
 		{ID: "server", Title: "Server", Icon: "🖥️", Method: "grain_updateserver", Config: fileCfg.Server},
 		{ID: "whitelist", Title: "Whitelist", Icon: "✅", Method: "grain_updatewhitelistconfig",
 			Config: func() WhitelistSectionData {

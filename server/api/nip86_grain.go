@@ -26,6 +26,7 @@ import (
 
 	"github.com/0ceanslim/grain/config"
 	cfgType "github.com/0ceanslim/grain/config/types"
+	"github.com/0ceanslim/grain/server/metrics"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
 
@@ -315,4 +316,42 @@ func runUpdateDatabase(params []any, signer string) (any, string) {
 	}
 	log.RelayAPI().Info("NIP-86 grain_updatedatabase", "signer", signer)
 	return updateResult("database"), ""
+}
+
+func runUpdateMetrics(params []any, signer string) (any, string) {
+	var m cfgType.MetricsConfig
+	if err := paramJSON(params, 0, &m); err != nil {
+		return nil, err.Error()
+	}
+	if err := config.UpdateMetricsConfig(m); err != nil {
+		return nil, err.Error()
+	}
+	log.RelayAPI().Info("NIP-86 grain_updatemetrics", "signer", signer, "enabled", m.Enabled)
+	return updateResult("metrics"), ""
+}
+
+// runStatsHistory returns the traffic history at one resolution:
+// "minute" (the last hour), "hour" (30 days, the default) or "day"
+// (everything recorded).
+func runStatsHistory(params []any) (any, string) {
+	res := "hour"
+	if len(params) > 0 {
+		s, ok := params[0].(string)
+		if !ok {
+			return nil, "params[0] must be \"minute\", \"hour\" or \"day\""
+		}
+		res = s
+	}
+	var buckets []metrics.Bucket
+	switch res {
+	case "minute":
+		buckets = metrics.Minutes()
+	case "hour":
+		buckets = metrics.Hours()
+	case "day":
+		buckets = metrics.Days()
+	default:
+		return nil, "params[0] must be \"minute\", \"hour\" or \"day\""
+	}
+	return map[string]any{"resolution": res, "buckets": buckets}, ""
 }

@@ -120,6 +120,15 @@ func ValidateAndApplyDefaults(cfg *cfgType.ServerConfig) (warnings []string, err
 		return warnings, err
 	}
 
+	if strings.TrimSpace(cfg.Metrics.Listen) == "" {
+		cfg.Metrics.Listen = cfgType.DefaultMetricsListen
+	}
+	if cfg.Metrics.Enabled {
+		if err := ValidateListenAddr(cfg.Metrics.Listen); err != nil {
+			return warnings, fmt.Errorf("metrics.listen: %w", err)
+		}
+	}
+
 	// The level dropdown only has lowercase options and the logger takes
 	// any case, so store it lowercase.
 	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(cfg.Logging.Level))

@@ -12,6 +12,7 @@ import (
 	cfgType "github.com/0ceanslim/grain/config/types"
 	"github.com/0ceanslim/grain/server/db/nostrdb"
 	"github.com/0ceanslim/grain/server/handlers"
+	"github.com/0ceanslim/grain/server/metrics"
 	"github.com/0ceanslim/grain/server/negentropy"
 	nostr "github.com/0ceanslim/grain/server/types"
 	"github.com/0ceanslim/grain/server/usersync"
@@ -106,6 +107,7 @@ func (syncRemote) Publish(ctx context.Context, relay string, evt *nostr.Event) e
 	}
 	for _, r := range res {
 		if r.Success && r.Accepted {
+			metrics.SyncPushed()
 			return nil
 		}
 		if r.Reason != "" {
@@ -160,6 +162,9 @@ func (l syncLocal) Store(ctx context.Context, evt nostr.Event) error {
 	err := handlers.StoreSynced(ctx, evt)
 	if errors.Is(err, handlers.ErrSyncedDuplicate) {
 		return usersync.ErrDuplicate
+	}
+	if err == nil {
+		metrics.SyncPulled()
 	}
 	return err
 }

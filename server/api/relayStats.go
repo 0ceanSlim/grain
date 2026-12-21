@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/0ceanslim/grain/server/db/nostrdb"
+	"github.com/0ceanslim/grain/server/metrics"
 	"github.com/0ceanslim/grain/server/utils/log"
 )
 
@@ -51,6 +52,8 @@ func GetRelayStats(w http.ResponseWriter, r *http.Request) {
 		// write loss (map full / bad txn) — a real relay-health signal.
 		out["write_errors"] = db.WriteErrorCount()
 	}
+
+	out["traffic"] = trafficSummary()
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(out); err != nil {
@@ -133,4 +136,36 @@ func (c *eventStatsCache) refreshLocked(db *nostrdb.NDB) {
 			c.at = time.Now()
 		}
 	}()
+}
+
+// EventTotal is the stored event count from the cached ndb_stat snapshot,
+// refreshed at most every 30 s. ok is false until the first one is in.
+func EventTotal(db *nostrdb.NDB) (uint64, bool) {
+	if snap := eventStats.get(db); snap != nil {
+		return snap.total, true
+	}
+	return 0, false
+}
+
+// trafficSummary is the public view of the metrics history: events
+// accepted and refused over the last hour and day, and their average
+// size. Refusal reasons and memory stay on the owner's dashboard.
+func trafficSummary() map[string]any {
+	period := func(bs []metrics.Bucket) map[string]any {
+		var accepted, rejected, bytes int64
+		for _, b := range bs {
+			accepted += b.Accepted
+			rejected += b.RejectedTotal()
+			bytes += b.Bytes
+		}
+		p := map[string]any{"accepted": accepted, "rejected": rejected}
+		if accepted > 0 {
+			p["avg_event_bytes"] = bytes / accepted
+		}
+		return p
+	}
+	return map[string]any{
+		"last_hour": period(metrics.Minutes()),
+		"last_24h":  period([]metrics.Bucket{metrics.Sum(time.Now().Add(-24 * time.Hour))}),
+	}
 }

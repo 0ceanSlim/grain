@@ -18,6 +18,112 @@
     </div>
   </fieldset>
 
+  <!-- ─── Traffic (#12) ──────────────────────────────────────────
+       Dot is TrafficData, drawn server-side from the metrics history:
+       minutes in memory, hours for 30 days and days forever in
+       metrics.json. Hover a column for its numbers; each chart has a
+       table view. -->
+  <fieldset class="p-3 rounded bg-surface-elevated viz-root">
+    <legend class="px-2 text-sm font-medium text-text">Traffic</legend>
+    {{if .Empty}}
+    <p class="text-sm text-text-secondary">
+      Nothing recorded yet. The first numbers appear a minute after the relay starts.
+    </p>
+    {{else}}
+    <div class="grid gap-3 grid-cols-2 sm:grid-cols-3 text-sm">
+      {{range .Tiles}}
+      <div class="p-2 rounded bg-surface">
+        <div class="text-xs text-text-secondary">{{.Label}}</div>
+        <div class="font-mono text-text">{{.Value}}</div>
+      </div>
+      {{end}}
+    </div>
+
+    <div class="flex items-center gap-4 mt-4 text-xs text-text-secondary">
+      <span class="flex items-center gap-1.5"><span class="viz-swatch viz-s1"></span>accepted</span>
+      <span class="flex items-center gap-1.5"><span class="viz-swatch viz-s2"></span>rejected</span>
+      <span>Times are UTC.</span>
+    </div>
+
+    {{if .Hourly}}
+    <div class="mt-2 p-2 rounded bg-surface">
+      <div class="text-xs font-medium text-text-secondary">Events per hour, last 48 hours</div>
+      {{.Hourly}}
+      <details class="mt-1 text-xs">
+        <summary class="cursor-pointer text-text-secondary">Show as a table</summary>
+        <table class="w-full mt-1 font-mono text-text">
+          <tr class="text-text-secondary"><th class="text-left">hour</th><th class="text-right">accepted</th><th class="text-right">rejected</th><th class="text-right">avg size</th></tr>
+          {{range .Hours}}<tr><td>{{.When}}</td><td class="text-right">{{.Accepted}}</td><td class="text-right">{{.Rejected}}</td><td class="text-right">{{.AvgSize}}</td></tr>{{end}}
+        </table>
+      </details>
+    </div>
+    {{end}}
+
+    {{if .Daily}}
+    <div class="mt-3 p-2 rounded bg-surface">
+      <div class="text-xs font-medium text-text-secondary">Events per day, last 90 days</div>
+      {{.Daily}}
+      <details class="mt-1 text-xs">
+        <summary class="cursor-pointer text-text-secondary">Show as a table</summary>
+        <table class="w-full mt-1 font-mono text-text">
+          <tr class="text-text-secondary"><th class="text-left">day</th><th class="text-right">accepted</th><th class="text-right">rejected</th><th class="text-right">avg size</th><th class="text-right">database</th></tr>
+          {{range .Days}}<tr><td>{{.When}}</td><td class="text-right">{{.Accepted}}</td><td class="text-right">{{.Rejected}}</td><td class="text-right">{{.AvgSize}}</td><td class="text-right">{{.DBSize}}</td></tr>{{end}}
+        </table>
+      </details>
+    </div>
+    {{end}}
+
+    {{if .DBSize}}
+    <div class="mt-3 p-2 rounded bg-surface">
+      <div class="text-xs font-medium text-text-secondary">Database size, end of each day</div>
+      {{.DBSize}}
+    </div>
+    {{end}}
+
+    {{if or .Rejected .Refused}}
+    <div class="grid gap-3 mt-3 sm:grid-cols-2 text-xs">
+      {{if .Rejected}}
+      <div class="p-2 rounded bg-surface">
+        <div class="font-medium text-text-secondary">Rejected events by reason, 24 h</div>
+        <table class="w-full mt-1 font-mono text-text">
+          {{range .Rejected}}<tr><td>{{.Reason}}</td><td class="text-right">{{.Count}}</td></tr>{{end}}
+        </table>
+      </div>
+      {{end}}
+      {{if .Refused}}
+      <div class="p-2 rounded bg-surface">
+        <div class="font-medium text-text-secondary">Refused connections by reason, 24 h</div>
+        <table class="w-full mt-1 font-mono text-text">
+          {{range .Refused}}<tr><td>{{.Reason}}</td><td class="text-right">{{.Count}}</td></tr>{{end}}
+        </table>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+    {{end}}
+  </fieldset>
+
+  <style>
+    /* Chart colors: categorical slots 1 and 2, stepped per scheme and
+       validated against grain's light and dark surfaces. Text and grid
+       use the theme's own tokens. */
+    .viz-root { --viz-s1: #338ced; --viz-s2: #e76624; }
+    :root[data-color-scheme="light"] .viz-root { --viz-s1: #257de0; --viz-s2: #f47230; }
+    .viz-chart { width: 100%; height: auto; display: block; overflow: visible; }
+    .viz-chart .viz-s1 { fill: var(--viz-s1); }
+    .viz-chart .viz-s2 { fill: var(--viz-s2); }
+    .viz-chart .viz-grid { stroke: var(--color-border); stroke-width: 1; }
+    .viz-chart .viz-label { fill: var(--color-text-secondary); font-size: 11px; }
+    .viz-chart .viz-value { fill: var(--color-text); font-size: 11px; }
+    .viz-chart .viz-line { fill: none; stroke: var(--viz-s1); stroke-width: 2; stroke-linejoin: round; }
+    .viz-chart .viz-dot { fill: var(--viz-s1); stroke: var(--color-surface); stroke-width: 2; }
+    .viz-chart .viz-hit { fill: transparent; }
+    .viz-chart .viz-hit:hover { fill: var(--color-text-secondary); fill-opacity: 0.08; }
+    .viz-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .viz-swatch.viz-s1 { background: var(--viz-s1); }
+    .viz-swatch.viz-s2 { background: var(--viz-s2); }
+  </style>
+
   <!-- ─── Maintenance ───────────────────────────────────────── -->
   <fieldset class="p-3 rounded bg-surface-elevated">
     <legend class="px-2 text-sm font-medium text-text">Maintenance</legend>

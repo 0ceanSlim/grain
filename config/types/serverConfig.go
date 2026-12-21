@@ -72,4 +72,5 @@ type ServerConfig struct {
 	EventTimeConstraints EventTimeConstraints `yaml:"event_time_constraints" json:"event_time_constraints"`
 	BackupRelay          BackupRelayConfig    `yaml:"backup_relay" json:"backup_relay"`
 	UserSync             UserSyncConfig       `yaml:"user_sync" json:"user_sync"`
+	Metrics              MetricsConfig        `yaml:"metrics" json:"metrics"`
 }
