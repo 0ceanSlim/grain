@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
 	"github.com/0ceanslim/grain/server/utils/log"
@@ -13,7 +14,7 @@ import (
 )
 
 var (
-	cfg           *cfgType.ServerConfig
+	cfg           atomic.Pointer[cfgType.ServerConfig] // read while a restart swaps it
 	whitelistCfg  *cfgType.WhitelistConfig
 	blacklistCfg  *cfgType.BlacklistConfig
 	once          sync.Once
@@ -36,7 +37,7 @@ func ConfigPath(filename string) string {
 
 // GetConfig returns the server configuration.
 func GetConfig() *cfgType.ServerConfig {
-	return cfg
+	return cfg.Load()
 }
 
 // GetWhitelistConfig returns the whitelist configuration.
@@ -55,14 +56,14 @@ func GetBlacklistConfig() *cfgType.BlacklistConfig {
 // in the NIP-98 path) without writing a fixture file. Production code
 // should never call this — there is no mutex held across the swap,
 // so concurrent readers may observe the new value at any moment.
-func SetConfigForTesting(c *cfgType.ServerConfig) { cfg = c }
+func SetConfigForTesting(c *cfgType.ServerConfig) { cfg.Store(c) }
 
 // ResetConfig clears the existing server configuration.
 func ResetConfig() {
 	mu.Lock()
 	defer mu.Unlock()
 	log.Config().Debug("Resetting server configuration")
-	cfg = nil
+	cfg.Store(nil)
 	once = sync.Once{}
 }
 
@@ -215,11 +216,11 @@ func LoadConfig(filename string) (*cfgType.ServerConfig, error) {
 	applyEnvironmentOverrides(&config)
 
 	once.Do(func() {
-		cfg = &config
+		cfg.Store(&config)
 		log.Config().Info("Server configuration loaded", "file", filename)
 	})
 
-	return cfg, nil
+	return cfg.Load(), nil
 }
 
 // normalizeLegacyConfig migrates deprecated config shapes on the in-memory
