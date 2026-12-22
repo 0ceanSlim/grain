@@ -47,6 +47,9 @@ func HandleArgs() bool {
 	case "--import":
 		// Handled in main.go parseImportFlag(); skip here
 		return false
+	case "--export", "--kinds", "--authors", "--since", "--until":
+		// Handled in main.go via ParseExportArgs; skip here
+		return false
 	case "--delete", "--delete-file":
 		// Handled in main.go parseDeleteFlags(); skip here
 		return false
