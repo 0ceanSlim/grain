@@ -2,7 +2,10 @@ package nostrdb
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -193,5 +196,103 @@ func TestDeferredFulltext(t *testing.T) {
 	}
 	if got := searchEventually(t, db, "echidna", 1, 1); len(got) != 1 {
 		t.Fatalf("note on a reused key wasn't indexed: %v", got)
+	}
+}
+
+// lastTxnID reads the id of the last commit from the two meta pages at the
+// head of data.mdb. Every commit raises it by one.
+func lastTxnID(t *testing.T, dir string) uint64 {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "data.mdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Page header, then magic, version, address, map size, two database
+	// records and the last page number come before the txn id.
+	const magicAt, txnAt = 16, 16 + 24 + 2*48 + 8
+	var last uint64
+	for _, page := range []int64{0, int64(os.Getpagesize())} {
+		buf := make([]byte, txnAt+8)
+		if _, err := f.ReadAt(buf, page); err != nil {
+			t.Fatal(err)
+		}
+		if m := binary.LittleEndian.Uint32(buf[magicAt:]); m != 0xBEEFC0DE {
+			t.Fatalf("no LMDB meta page at %d: magic %x", page, m)
+		}
+		last = max(last, binary.LittleEndian.Uint64(buf[txnAt:]))
+	}
+	return last
+}
+
+// A text pass is a second commit, so a note without text must not cause one.
+// Relays that take events one at a time pay a disk sync for each.
+func TestDeferredFulltextSkipsNotesWithoutText(t *testing.T) {
+	priv, pub := newTestKey(t)
+	ctx := context.Background()
+	ts := time.Now().Unix() - 5000
+	dir := t.TempDir()
+	open := func() *NDB {
+		t.Helper()
+		db, err := OpenWithOptions(dir, Options{MapSizeMB: 32, IngestThreads: 1})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		return db
+	}
+	store := func(db *NDB, kind int, content string) {
+		t.Helper()
+		ts++
+		if err := db.StoreEvent(ctx, signEvent(t, priv, pub, kind, content, nil, ts)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	db := open()
+	store(db, 1, "aardvark burrows")
+	if got := searchEventually(t, db, "aardvark", 1, 1); len(got) != 1 {
+		t.Fatalf("stored note never became searchable: %v", got)
+	}
+
+	before := lastTxnID(t, dir)
+	const reactions = 5
+	for i := 0; i < reactions; i++ {
+		store(db, 7, "+")
+	}
+	// An extra pass would run 100 ms after the write. Nothing announces that
+	// it didn't, so give it time to.
+	time.Sleep(400 * time.Millisecond)
+	if got := lastTxnID(t, dir) - before; got != reactions {
+		t.Errorf("%d reactions took %d commits, want %d", reactions, got, reactions)
+	}
+
+	// The next text note is indexed over the gap they left.
+	store(db, 1, "badger setts")
+	if got := searchEventually(t, db, "badger", 1, 1); len(got) != 1 {
+		t.Fatalf("text note after reactions wasn't indexed: %v", got)
+	}
+
+	// A gap left at shutdown is no trouble for the next run.
+	store(db, 7, "+")
+	db.Close()
+	db = open()
+	defer db.Close()
+	store(db, 1, "capybara lounges")
+	if got := searchEventually(t, db, "capybara", 1, 1); len(got) != 1 {
+		t.Fatalf("text note after a restart wasn't indexed: %v", got)
+	}
+
+	// Enough of them do cause one pass, so the gap can't grow without end.
+	before = lastTxnID(t, dir)
+	const many = 1024
+	for i := 0; i < many; i++ {
+		store(db, 7, "+")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for lastTxnID(t, dir)-before <= many && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := lastTxnID(t, dir) - before; got != many+1 {
+		t.Errorf("%d reactions took %d commits, want %d", many, got, many+1)
 	}
 }
