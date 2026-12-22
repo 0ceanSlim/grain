@@ -8,107 +8,119 @@
 
 ## Go Relay Architecture for Implementing Nostr
 
-GRAIN is a comprehensive Nostr solution that serves primarily as a powerful relay for operators who need fine-grained control, while also providing a complete Go client library for developers building Nostr applications.
+GRAIN is a Nostr relay for operators who want fine-grained control over what they store and who they serve. It's one binary with the database, web interface and admin page built in. It's also a Go client library for building Nostr apps.
 
-## What is Nostr?
+![The GRAIN dashboard, with a live event stream, storage and the top event kinds](docs/images/dashboard.webp)
 
-Nostr is a simple, open protocol for creating censorship-resistant social networks. Users publish signed events (posts, profiles, reactions) to relays, which store and distribute them. Unlike centralized platforms, users control their identity through cryptographic keys and can freely move between relays.
-
-GRAIN acts as one of these relays - storing events, serving them to clients, and ensuring your relay operates according to your policies. It also provides the building blocks for creating your own Nostr clients.
+New to Nostr? Start with the [protocol's README](https://github.com/nostr-protocol/nostr#readme).
 
 ## Why GRAIN?
 
-### **Powerful Relay Engine**
+### 🛠️ Run it from the browser
 
-#### **Intelligent Content Control**
+Claim the relay with your Nostr key on first run and everything after that is on the admin page. Whitelist, blacklist, rate limits, retention, relay info and the rest of the config are all there. Every admin request is signed by your key, so there's no admin password.
 
-- Real-time blacklist/whitelist filtering with automatic caching
-- Word-based content filtering that escalates temporary bans to permanent ones
-- Import blacklists from Nostr mute lists (kind 10000 events)
-- Domain-based whitelisting by fetching pubkeys from `.well-known/nostr.json`
+GRAIN keeps a small history of its traffic and charts it. You can see what it accepted, what it rejected and why.
 
-#### **Intelligent Management**
+![Traffic on the admin page, with events accepted and rejected per hour](docs/images/traffic.webp)
 
-- Hot configuration reloading - change settings without restarting
-- Comprehensive structured logging with automatic rotation
-- Memory-aware connection management prevents resource exhaustion
-- Multi-layer rate limiting (connections, events, queries) with per-kind controls
+If you already run Prometheus, turn on `/metrics`. It listens on its own address and never on the relay port.
 
-#### **Event Management**
+### 🚧 Decide what gets in
 
-- Supports all Nostr event categories: regular, replaceable, addressable, ephemeral & deletion events
-- Automatic event deletion handling (kind 5 events) with proper cascade cleanup
-- Intelligent event purging with category-based retention policies
-- nostrdb storage (LMDB-based) optimized for Nostr's event structure
+- Whitelist by pubkey, by kind, or by domain. A domain whitelist lets in everyone in its `.well-known/nostr.json`
+- Ban words outright, or give temporary bans that turn permanent after enough offenses
+- Import bans from Nostr mute lists (kind 10000)
+- Rate limit connections, events and queries, with separate limits per kind
+- Purge old events by age and kind, and keep your whitelisted users' events forever
 
-#### **Performance Focused**
+### 🔄 Keep your users' history
 
-- Unified high-performance database queries for efficient event retrieval
-- Zero-dependency embedded storage via nostrdb
-- Configurable event size limits to prevent abuse
-- Connection pooling and timeout management
+GRAIN speaks [NIP-77](https://github.com/nostr-protocol/nips/blob/master/77.md), so clients and other relays can sync with it without downloading what they already have. Turn on user sync and it pulls your users' events from the relays they write to.
 
-### **Complete Go Client Library**
+![User sync settings on the admin page](docs/images/user-sync.webp)
 
-GRAIN now includes a full-featured Nostr client library that developers can use to build their own applications:
+### 🔒 Private messages stay private
 
-#### **Core Client Features**
+Gift wraps ([NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md)) are only served to the person they're addressed to, after they authenticate. Nobody else can fetch, count or sync them. This is always on.
 
-- **Connection pooling** with automatic relay management
-- **Event publishing** with multi-relay broadcasting and result aggregation
-- **Subscription management** with filter support and relay hints
-- **Event signing** with private key support and extensible signer interface
-- **Session management** with user authentication and session persistence
+### ⚡ Fast and small
 
-#### **Production-Ready Components**
+GRAIN stores events in [my fork of nostrdb](https://github.com/0ceanSlim/nostrdb), embedded in the binary, so there's no database to install.
 
-- **Structured logging** integration matching relay standards
-- **Error handling** with proper context and type safety
-- **Concurrent operations** with proper synchronization
-- **Memory management** with buffered channels and cleanup routines
+[Upstream nostrdb](https://github.com/damus-io/nostrdb) can't delete an event from a live database. The fork can, and a relay needs that. Deleted and purged events are actually gone, and a new profile or follow list replaces the old one.
 
-#### **Developer Experience**
+Measured on v0.9.0:
 
-- **Standard library first** - minimal dependencies
-- **Clear documentation** with examples and best practices
-- **Go modules support** for easy integration
-- **Consistent API** following Go conventions
+| Test | Result |
+| --- | --- |
+| First event of a 50-note query, 10,000 notes stored | 0.13 ms |
+| Counting 200,000 notes | 24 ms |
+| Memory with 1,000 idle connections | 68 MB |
 
-## Web Interface & Reference Implementation
+A public [relay bench](https://0ceanslim.github.io/nostr-relay-bench/) runs GRAIN and other relays through the same tests every week.
 
-GRAIN includes a modern web interface that serves as both a relay dashboard and reference client implementation:
+### 📦 Your data moves with you
 
-### **Relay Dashboard**
+`grain --export` writes every event as JSON lines while the relay keeps running, and `grain --import` reads them back. [Backup, moving and upgrading](docs/installation.md#backup-moving-and-upgrading) has the steps.
 
-- **Real-time monitoring** of relay status, connections, and event flow
-- **Configuration management** with hot-reload support for all settings
-- **User management** with whitelist/blacklist administration
-- **Visual analytics** showing relay performance and usage patterns
+### Supported NIPs
 
-### **Reference Client**
+| NIP | What it does |
+| --- | --- |
+| [01](https://github.com/nostr-protocol/nips/blob/master/01.md) | Events, filters and subscriptions |
+| [09](https://github.com/nostr-protocol/nips/blob/master/09.md) | Deletion requests |
+| [11](https://github.com/nostr-protocol/nips/blob/master/11.md) | Relay information |
+| [40](https://github.com/nostr-protocol/nips/blob/master/40.md) | Expiring events |
+| [42](https://github.com/nostr-protocol/nips/blob/master/42.md) | Client authentication |
+| [45](https://github.com/nostr-protocol/nips/blob/master/45.md) | Counts |
+| [50](https://github.com/nostr-protocol/nips/blob/master/50.md) | Full-text search |
+| [70](https://github.com/nostr-protocol/nips/blob/master/70.md) | Protected events |
+| [77](https://github.com/nostr-protocol/nips/blob/master/77.md) | Negentropy sync |
+| [86](https://github.com/nostr-protocol/nips/blob/master/86.md) | Relay management API |
 
-The web interface showcases the client library capabilities with:
+## Web Interface
 
-- **User authentication** supporting multiple signing methods
-- **Event publishing** with multi-relay support and status tracking
-- **Profile management** with metadata caching and display
-- **Session handling** demonstrating secure user flows
+The dashboard is also a working Nostr client, built on the Go library below. Sign in with a browser extension, Amber, a bunker or an encrypted key. You can search, open profiles and events, edit your own profile and manage your relay lists. It installs as an app on your phone.
 
-This reference implementation serves as both a functional interface and documentation for developers using the client library.
+It comes in seven themes.
 
-### **API Endpoints**
+![Six of the themes: Grain, Dark, Light, Midnight, Solar and Candy](docs/images/themes.webp)
 
-- **RESTful APIs** for client integration and relay management
-- **NIP-11 compliance** for relay discovery and metadata
-- **Progressive Web App** features for mobile-friendly usage
+## Installation
 
-## 📚 Documentation
+### Quick Start
 
-Full documentation lives in **[`docs/`](docs/readme.md)** — start at the **[documentation hub](docs/readme.md)**, organized by what you're doing:
+1. **Download the latest release** for your system from the [releases page](https://github.com/0ceanslim/grain/releases). There are builds for Linux and macOS on x86_64 and ARM64, and Windows on x86_64
+2. **Run it** with `./grain` (Linux and macOS) or `grain.exe` (Windows)
+3. **Open** `http://localhost:8181` and claim the relay with your Nostr key
 
-- **Operators** — [installation](docs/installation.md) · [configuration](docs/configuration.md) · [Docker](docs/docker/readme.md)
-- **Library developers** — [client library guide](docs/client-library-guide.md) · [HTTP API](docs/api.md)
-- **Contributors** — [development](docs/development/readme.md) · [testing](tests/readme.md)
+The first run creates the config files and database in your data directory:
+
+- **Linux**: `~/.grain/`
+- **macOS**: `~/Library/Application Support/grain/`
+- **Windows**: `%APPDATA%\grain\`
+
+Use `--data-dir <path>` or the `GRAIN_DATA_DIR` environment variable to put it somewhere else.
+
+### Other ways to install
+
+- <img src="https://www.docker.com/app/uploads/2024/02/cropped-docker-logo-favicon-32x32.png" width="20"/> **[Docker](docs/docker/readme.md)**
+- <img src="https://go.dev/images/favicon-gopher.svg" width="16"/> **[From source](docs/installation.md#method-2-building-from-source)** with Go 1.23+ and a C compiler
+- **[As a service](docs/installation.md#service-installation)** with systemd, launchd or NSSM
+
+## Configuration
+
+Everything can be edited on the admin page or in four files:
+
+- `config.yml` - Server, database, limits, retention, sync and metrics
+- `whitelist.yml` - Allowed users, domains and kinds
+- `blacklist.yml` - Banned words and pubkeys, and how bans escalate
+- `relay_metadata.json` - Public relay information ([NIP-11](https://github.com/nostr-protocol/nips/blob/master/11.md))
+
+GRAIN picks up edits to these files without a manual restart, except the database's maximum size.
+
+**📖 Every option is in the [Configuration Documentation](docs/configuration.md)**
 
 ## 🌾 Wheat Relay Status
 [![Wheat Status](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2F0ceanSlim%2Fupptime%2FHEAD%2Fhistory%2Fwheat.yml&query=%24.status&label=Status&logo=statuspage)](https://0ceanSlim.github.io/upptime/history/wheat)
@@ -120,57 +132,15 @@ Full documentation lives in **[`docs/`](docs/readme.md)** — start at the **[do
 
 [📊 **View Detailed Status & Historical Data**](https://0ceanSlim.github.io/upptime/history/wheat)
 
-My development relay **wheat.oslim.dev** serves as the testing and demo environment for Grain. This relay helps me validate new features, test performance optimizations, and provide a platform for developers to experiment with grain. This relay routinely runs unreleased versions of grain and may contain bugs.
+[**wheat.oslim.dev**](https://wheat.oslim.dev) is my own relay and where I test GRAIN. It often runs unreleased versions, so expect a bug now and then.
 
-Wheat is a public nostr relay that anyone can write to and read from. Wheat will delete events from non whitelisted users periodically. You can add your npub to the whitelist by paying for a [oslim.dev NIP05](https://oslim.dev/nostr-verified).
+Anyone can read from it and write to it. Events from users who aren't whitelisted get deleted periodically. You can get whitelisted by paying for an [oslim.dev](https://oslim.dev/nostr-verified) [NIP-05](https://github.com/nostr-protocol/nips/blob/master/05.md).
 
 *Status monitoring powered by [Upptime](https://github.com/upptime/upptime)*
 
-## Installation
-
-### Quick Start (Recommended)
-
-1. **Download the latest release** for your system from the [releases page](https://github.com/0ceanslim/grain/releases)
-2. **Run GRAIN** - `./grain` (Linux) or `grain.exe` (Windows)
-
-GRAIN is a zero-dependency, single-binary application. All assets (including the web interface) are embedded in the binary. On first run, it will automatically create default configuration files and a local database in the platform-appropriate data directory:
-
-- **Linux**: `~/.grain/`
-- **macOS**: `~/Library/Application Support/grain/`
-- **Windows**: `%APPDATA%\grain\`
-
-You can override the data directory using the `--data-dir <path>` CLI flag or the `GRAIN_DATA_DIR` environment variable.
-
-### Alternative Installation Methods
-
-**Docker Installation**
-
-- <img src="https://www.docker.com/app/uploads/2024/02/cropped-docker-logo-favicon-32x32.png" width="20"/> _[Docker Setup Guide](docs/docker/readme.md)_
-
-**Build from Source**
-
-- **Requirements**: <img src="https://go.dev/images/favicon-gopher.svg" width="16"/> _[Go 1.23+](https://go.dev/)_
-
-**Complete Installation Guide**
-
-- _[Full Installation Documentation](docs/installation.md)_ - includes system service setup for Linux (systemd) and Windows (NSSM)
-
-## Configuration
-
-GRAIN uses four main configuration files with hot-reload support:
-
-- `config.yml` - Server, database, and rate limiting settings
-- `whitelist.yml` - Allowed users, domains, and event types
-- `blacklist.yml` - Banned content and escalation policies
-- `relay_metadata.json` - Public relay information (NIP-11)
-
-Configuration files are automatically created from embedded examples on first run. Changes to any configuration file are detected and applied automatically without requiring a restart.
-
-**📖 For detailed configuration options and examples, see [Configuration Documentation](docs/configuration.md)**
-
 ## Using GRAIN as a Go Library
 
-GRAIN can be imported as a Go module for building Nostr clients:
+The client library finds the right relays for you. It reads from the relays an author writes to, and publishes to yours and to the inboxes of anyone you mention.
 
 ```go
 package main
@@ -189,13 +159,13 @@ func main() {
 	client := core.NewClient(core.DefaultConfig())
 	ctx := context.Background()
 
-	// Read-only: fetch a user's notes from THEIR outbox relays — no signer needed.
+	// Read-only: fetch a user's notes from THEIR outbox relays, no signer needed.
 	author := "author-pubkey-hex"
 	notes := client.NewUserContext(author).FetchNotes(ctx, author, core.WithLimit(20))
 	fmt.Printf("fetched %d notes\n", len(notes))
 
 	// Publishing: attach a signer. The outbox model routes the event to your write
-	// relays (and any mentioned recipient's inbox) — no manual relay list needed.
+	// relays (and any mentioned recipient's inbox), no relay list needed.
 	signer, _ := core.NewEventSigner("your-private-key-hex")
 	uc := client.NewUserContext(signer.PublicKey(), core.WithSigner(signer))
 
@@ -205,26 +175,25 @@ func main() {
 }
 ```
 
-> **📖 See the _[Client Library Guide](docs/client-library-guide.md)_** for complete examples covering connection management, subscriptions, event building/signing, and authentication flows.
+**📖 The [Client Library Guide](docs/client-library-guide.md) covers connections, subscriptions, signing, AUTH and media servers.**
 
-## License
+## 📚 Documentation
 
-This project is Open Source and licensed under the MIT License. See the [LICENSE](license) file for details.
+Everything is in **[`docs/`](docs/readme.md)**:
+
+- **Operators**: [installation](docs/installation.md) · [configuration](docs/configuration.md) · [Docker](docs/docker/readme.md)
+- **Library developers**: [client library guide](docs/client-library-guide.md) · [HTTP API](docs/api.md)
+- **Contributors**: [development](docs/development/readme.md) · [testing](tests/readme.md)
+
+Every running relay also serves its own API docs at `/api/docs`. Here's [wheat's](https://wheat.oslim.dev/api/docs).
 
 ## Contributing
 
-I welcome contributions, bug reports, and feature requests via GitHub.
+I welcome contributions, bug reports and feature requests. Start with the [development guide](docs/development/readme.md), [open an issue](https://github.com/0ceanslim/grain/issues), or look at the [roadmap](ROADMAP.md) to see what's next.
 
-**Repository**: <https://github.com/0ceanslim/grain>  
-**Issues**: <https://github.com/0ceanslim/grain/issues>
+## License
 
-### Development Resources
-
-- **🔧 Development Guide** - _[Development Documentation](docs/development/readme.md)_
-- **🧪 Testing Guide** - _[Testing Documentation](tests/readme.md)_
-- **📚 API Documentation** - Every running relay generates its own docs from the OpenAPI spec in the repo and serves Swagger UI at `/api/docs` (raw spec at `/api/docs/openapi.json`). Live example on the wheat dev relay: **[wheat.oslim.dev/api/docs](https://wheat.oslim.dev/api/docs)**. See _[docs/api.md](docs/api.md)_ for regeneration instructions.
-
-These guides cover setting up your development environment, code standards, testing procedures, client library usage, and contribution workflows.
+MIT. See the [LICENSE](license) file.
 
 ---
 
