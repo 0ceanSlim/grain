@@ -123,6 +123,9 @@ func addrOf(kind int, pubkey, d string) string {
 //
 // The address stays locked from this check until the write commits, so a
 // second version sent before the first has landed is compared against it.
+// A second copy of the stored event is already done. Replacing it with
+// itself would lose it: the delete is queued, so nostrdb drops the new copy
+// as one it still has, then deletes the old one.
 func (db *NDB) storeReplaceable(ctx context.Context, evt nostr.Event, jsonStr string) (*PendingWrite, error) {
 	release := db.commits.keys.lock(addrOf(evt.Kind, evt.PubKey, ""))
 
@@ -155,6 +158,10 @@ func (db *NDB) storeReplaceable(ctx context.Context, evt nostr.Event, jsonStr st
 
 	if len(existing) > 0 {
 		old := existing[0]
+		if old.ID == evt.ID {
+			release()
+			return nil, nil
+		}
 		// Reject if existing is newer, or same timestamp with lower ID (NIP-01 tiebreak)
 		if old.CreatedAt > evt.CreatedAt || (old.CreatedAt == evt.CreatedAt && old.ID < evt.ID) {
 			log.DBStore().Info("Rejecting replaceable event - newer version exists",
@@ -198,6 +205,10 @@ func (db *NDB) storeAddressable(ctx context.Context, evt nostr.Event, jsonStr st
 
 	if len(existing) > 0 {
 		old := existing[0]
+		if old.ID == evt.ID {
+			release()
+			return nil, nil
+		}
 		if old.CreatedAt > evt.CreatedAt || (old.CreatedAt == evt.CreatedAt && old.ID < evt.ID) {
 			log.DBStore().Info("Rejecting addressable event - newer version exists",
 				"event_id", evt.ID, "existing_id", old.ID,

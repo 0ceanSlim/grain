@@ -138,9 +138,12 @@ func ImportEvents(filename string) error {
 				backoff = time.Millisecond // reset on success
 				break
 			}
-			// "blocked:" prefix = permanent rejection (duplicate,
-			// replaceable conflict). Don't retry.
-			if strings.HasPrefix(err.Error(), "blocked:") {
+			// A newer version is already stored: nothing to import.
+			if strings.HasPrefix(err.Error(), "duplicate:") {
+				skipped++
+				break
+			}
+			if refusedForGood(err) {
 				errors++
 				break
 			}
@@ -189,8 +192,8 @@ func ImportEvents(filename string) error {
 	fmt.Printf("\nImport complete in %s\n", elapsed.Round(time.Millisecond))
 	fmt.Printf("  Total lines:  %d\n", linesRead)
 	fmt.Printf("  Imported:     %d\n", imported)
-	fmt.Printf("  Skipped:      %d (parse errors / missing fields)\n", skipped)
-	fmt.Printf("  Store errors: %d (duplicates / rejected replacements)\n", errors)
+	fmt.Printf("  Skipped:      %d (unreadable, or a newer version is stored)\n", skipped)
+	fmt.Printf("  Store errors: %d\n", errors)
 	fmt.Printf("  Throughput:   %.0f events/sec\n", rate)
 
 	return nil
@@ -259,4 +262,15 @@ func renderProgress(current, total, imported, skipped, errors int, start time.Ti
 
 	fmt.Fprintf(os.Stderr, "\r[%s] %5.1f%%  %d / %d  |  ok: %d  skip: %d  err: %d  |  %.0f/s  %s   ",
 		string(bar), pct, current, total, imported, skipped, errors, rate, eta)
+}
+
+// refusedForGood reports whether the database refused an event itself, so
+// trying again can't help. Anything else is a full queue that will drain.
+func refusedForGood(err error) bool {
+	for _, p := range []string{"blocked:", "invalid:", "nostrdb cannot store event"} {
+		if strings.HasPrefix(err.Error(), p) {
+			return true
+		}
+	}
+	return false
 }

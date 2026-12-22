@@ -175,3 +175,41 @@ func TestClose_ResolvesPending(t *testing.T) {
 		t.Fatal("a write that never landed resolved without an error")
 	}
 }
+
+// Two clients can send one event at the same moment, so the second copy
+// passes the duplicate check before the first commits. It must not replace
+// the stored copy with itself: the delete is queued, nostrdb drops the
+// second copy as one it already has, and then neither is left.
+func TestQueueEvent_SameReplaceableTwiceIsKept(t *testing.T) {
+	db := openTempDB(t)
+	priv, pub := newTestKey(t)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		kind int
+		tags [][]string
+	}{
+		{0, nil},
+		{10002, [][]string{{"r", "wss://relay.example"}}},
+		{30078, [][]string{{"d", "settings"}}},
+		{30078, nil},
+	} {
+		for i := range 20 {
+			evt := signEvent(t, priv, pub, tc.kind, "same", tc.tags, 1700000000+int64(i))
+			if err := db.StoreEvent(ctx, evt); err != nil {
+				t.Fatalf("kind %d: first copy: %v", tc.kind, err)
+			}
+			if err := db.StoreEvent(ctx, evt); err != nil {
+				t.Errorf("kind %d: second copy: %v", tc.kind, err)
+			}
+			// A later write commits after anything the second copy queued.
+			last := signEvent(t, priv, pub, 1, "after", nil, 1700000000+int64(tc.kind*100+i+len(tc.tags)*50))
+			if err := db.StoreEvent(ctx, last); err != nil {
+				t.Fatal(err)
+			}
+			if !present(t, db, evt.ID) {
+				t.Fatalf("kind %d: the event is gone after a second copy arrived", tc.kind)
+			}
+		}
+	}
+}
