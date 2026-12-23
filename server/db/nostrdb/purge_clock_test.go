@@ -4,11 +4,13 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
 	"github.com/0ceanslim/grain/server/db/arrivals"
+	nostr "github.com/0ceanslim/grain/server/types"
 )
 
 func purgeCfg(clock string) *cfgType.EventPurgeConfig {
@@ -100,4 +102,58 @@ func TestKindsWithEventsBefore(t *testing.T) {
 	if slices.Contains(kinds, 8888) {
 		t.Errorf("kinds %v include 8888, which has no event before the cutoff", kinds)
 	}
+}
+
+// Deletes are queued, so a page read again before they commit still shows
+// them. The purge must count each event once, and reach every one, also when
+// more than a page share a second.
+func TestPurge_CountsEachEventOnce(t *testing.T) {
+	db := openTempDB(t)
+	ctx := context.Background()
+	priv, pub := newTestKey(t)
+	memberPriv, member := newTestKey(t)
+	now := time.Now().Unix()
+
+	const total, sameSecond = 1500, 700
+	for i := 0; i < total; i++ {
+		at := now - 5*3600 - int64(i)
+		if i < sameSecond {
+			at = now - 5*3600
+		}
+		evt := signEvent(t, priv, pub, 1, strconv.Itoa(i), nil, at)
+		if _, err := db.QueueEvent(ctx, evt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := signEvent(t, memberPriv, member, 1, "member", nil, now-6*3600)
+	if err := db.StoreEvent(ctx, kept); err != nil {
+		t.Fatal(err)
+	}
+	waitForIngest(t, db, kept.ID, true)
+	count := func() int {
+		n, _, err := db.CountFiltered([]nostr.Filter{{Authors: []string{pub}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	waitForCount := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for count() != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d events stored, want %d", count(), want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitForCount(total)
+
+	cfg := purgeCfg(cfgType.RetentionClockCreatedAt)
+	cfg.ExcludeWhitelisted = true
+	if n := db.PurgeOldEvents(cfg, []string{member}); n != total {
+		t.Errorf("purge reported %d deleted, want %d", n, total)
+	}
+	waitForCount(0)
+	waitForIngest(t, db, kept.ID, true)
 }

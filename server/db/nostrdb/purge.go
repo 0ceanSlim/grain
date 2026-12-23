@@ -7,6 +7,7 @@ package nostrdb
 import "C"
 import (
 	"context"
+	"errors"
 	"time"
 
 	cfgType "github.com/0ceanslim/grain/config/types"
@@ -28,7 +29,25 @@ const (
 	purgePageSize = 500
 	// maxEventKind is the largest kind NIP-01 allows.
 	maxEventKind = 65535
+	// purgeQueueWait and purgeQueueTries bound the wait for the writer to
+	// catch up, 5s in all.
+	purgeQueueWait  = 10 * time.Millisecond
+	purgeQueueTries = 500
 )
+
+var errWriterQueueFull = errors.New("writer queue full")
+
+// requestPurge queues one delete, waiting for room when the writer's queue is
+// full instead of leaving the event for the next run.
+func (db *NDB) requestPurge(id [32]byte) error {
+	for try := 0; ; try++ {
+		err := db.DeleteNoteByID(id)
+		if !errors.Is(err, errWriterQueueFull) || try == purgeQueueTries {
+			return err
+		}
+		time.Sleep(purgeQueueWait)
+	}
+}
 
 // PurgeOldEvents removes events older than the configured retention window.
 // An event's age runs from its created_at or, under the received retention
@@ -172,6 +191,8 @@ func (db *NDB) kindsWithEventsBefore(cutoff int64) []int {
 // authors when excludeWhitelisted is set, and events keepLate reports as
 // arrived after the cutoff (nil under the created_at clock). Paging is
 // created_at-ordered (the kind index), so it reaches the whole backlog.
+// Deletes commit on the writer thread, so a page can show events already
+// queued for deletion; asked keeps those from being counted again.
 // Returns (deleted, failed, kept as late arrivals).
 func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, excludeWhitelisted bool, keepLate func(id string) bool, budget int) (int, int, int) {
 	if budget <= 0 {
@@ -179,7 +200,8 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 	}
 	deleted, failed := 0, 0
 	keptLate := make(map[string]struct{}) // by id: a window can be re-queried
-	until := cutoff
+	asked := make(map[string]struct{})
+	until, waits := cutoff, 0
 
 	for deleted < budget {
 		lim := purgePageSize
@@ -198,7 +220,7 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 		}
 
 		oldest := until
-		del := 0
+		del, pending := 0, 0
 		for _, evt := range events {
 			if evt.CreatedAt < oldest {
 				oldest = evt.CreatedAt
@@ -210,6 +232,10 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 				keptLate[evt.ID] = struct{}{}
 				continue
 			}
+			if _, ok := asked[evt.ID]; ok {
+				pending++
+				continue
+			}
 			idBytes, err := hexToBytes32(evt.ID)
 			if err != nil {
 				failed++
@@ -217,10 +243,12 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 			}
 			var id32 [32]byte
 			copy(id32[:], idBytes)
-			if err := db.DeleteNoteByID(id32); err != nil {
-				failed++
-				continue
+			if err := db.requestPurge(id32); err != nil {
+				// The writer is stuck or the database closed: stop here.
+				log.DBPurge().Warn("Purge delete refused", "kind", kind, "error", err)
+				return deleted, failed + 1, len(keptLate)
 			}
+			asked[evt.ID] = struct{}{}
 			deleted++
 			del++
 			if deleted >= budget {
@@ -229,14 +257,19 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 		}
 
 		// Advance the cursor. When we deleted from this window, re-query at the
-		// same oldest (inclusive): the deleted events are gone so the set shrinks
-		// and same-second remainders are still reached — this terminates because
-		// each pass removes at least one event <= oldest. When we deleted nothing
-		// (a boundary of only kept events), step strictly past it.
-		if del > 0 {
-			until = oldest
-		} else {
-			until = oldest - 1
+		// same oldest (inclusive) so same-second remainders are still reached;
+		// this terminates because each such pass queues at least one new event.
+		// A full page of one second that is only waiting on the writer may hide
+		// more behind it, so give the writer time. Otherwise (a boundary of only
+		// kept events), step strictly past it.
+		switch {
+		case del > 0:
+			until, waits = oldest, 0
+		case pending > 0 && len(events) == purgePageSize && oldest == until && waits < purgeQueueTries:
+			waits++
+			time.Sleep(purgeQueueWait)
+		default:
+			until, waits = oldest-1, 0
 		}
 	}
 	return deleted, failed, len(keptLate)

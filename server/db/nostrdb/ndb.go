@@ -226,7 +226,7 @@ func (db *NDB) DeleteNoteByID(id [32]byte) error {
 
 	rc := C.ndb_request_delete_note(db.ndb, (*C.uchar)(unsafe.Pointer(&id[0])))
 	if rc == 0 {
-		return fmt.Errorf("ndb_request_delete_note: writer queue full")
+		return errWriterQueueFull
 	}
 	return nil
 }
