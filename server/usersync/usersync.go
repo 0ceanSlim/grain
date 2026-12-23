@@ -94,12 +94,14 @@ const (
 	retryNoRelays   = 6 * time.Hour
 	fallbackOverlap = time.Hour
 	pushRetries     = 4
+	fetchTries      = 3
 )
 
-// Push pacing; vars so tests can shrink them.
+// Pacing; vars so tests can shrink them.
 var (
-	pushGap     = 100 * time.Millisecond
-	pushBackoff = time.Second
+	fetchRetryWait = 5 * time.Second
+	pushGap        = 100 * time.Millisecond
+	pushBackoff    = time.Second
 )
 
 type user struct {
@@ -312,7 +314,8 @@ func (s *Syncer) runUser(ctx context.Context, pk string) {
 		"fetched", st.fetched,
 		"stored", st.stored,
 		"pushed", st.pushed,
-		"fallback_relays", st.fallback)
+		"fallback_relays", st.fallback,
+		"missed", st.missed)
 }
 
 // relaysFor returns up to maxRelays of pk's outbox relays, skipping this
@@ -358,6 +361,7 @@ func (s *Syncer) checkNIP05(ctx context.Context, pk string) int {
 
 type stats struct {
 	fetched, stored, pushed, fallback int
+	missed                            int // ids a relay has that never arrived
 }
 
 // replaceableKinds are the replaceable kinds worth keeping past a purge
@@ -510,15 +514,37 @@ func dedupe(ids [][negentropy.IDSize]byte) []string {
 	return out
 }
 
-// fetchNeeded pulls the events only the relay has, by id, in batches.
+// fetchNeeded pulls the events only the relay has, by id, in batches. A
+// request that times out or drops leaves ids behind, so those are asked
+// for again until they arrive or a whole round brings nothing.
 func (s *Syncer) fetchNeeded(ctx context.Context, pk, relay string, f nostr.Filter, ids []string, st *stats) {
-	for i := 0; i < len(ids) && ctx.Err() == nil; i += fetchBatch {
-		end := min(i+fetchBatch, len(ids))
-		evs := s.remote.Fetch(ctx, relay, nostr.Filter{IDs: ids[i:end]})
-		for _, ev := range evs {
-			s.store(ctx, pk, f, ev, st)
+	for try := 0; try < fetchTries && len(ids) > 0; try++ {
+		if try > 0 && !s.sleep(ctx, fetchRetryWait) {
+			break
+		}
+		var missed []string
+		for i := 0; i < len(ids) && ctx.Err() == nil; i += fetchBatch {
+			batch := ids[i:min(i+fetchBatch, len(ids))]
+			got := make(map[string]bool, len(batch))
+			for _, ev := range s.remote.Fetch(ctx, relay, nostr.Filter{IDs: batch}) {
+				if ev != nil {
+					got[ev.ID] = true
+				}
+				s.store(ctx, pk, f, ev, st)
+			}
+			for _, id := range batch {
+				if !got[id] {
+					missed = append(missed, id)
+				}
+			}
+		}
+		stuck := try > 0 && len(missed) == len(ids)
+		ids = missed
+		if stuck {
+			break
 		}
 	}
+	st.missed += len(ids)
 }
 
 // store keeps ev if it is one the sync asked for: pk's, and matching the
@@ -607,7 +633,9 @@ func (s *Syncer) sleep(ctx context.Context, d time.Duration) bool {
 
 // fallback pages back through a REQ for relays without NIP-77: from now
 // to the last sync (less an hour of overlap), or to the window floor on
-// a first sync, at most MaxEventsPerUser events.
+// a first sync, at most MaxEventsPerUser events. A short page isn't the
+// end: relays cap a REQ below what it asks for, so it pages until one
+// comes back empty.
 func (s *Syncer) fallback(ctx context.Context, pk, relay string, f nostr.Filter, last time.Time, st *stats) {
 	q := f
 	if !last.IsZero() {
@@ -635,8 +663,8 @@ func (s *Syncer) fallback(ctx context.Context, pk, relay string, f nostr.Filter,
 			s.store(ctx, pk, f, ev, st)
 		}
 		seen += len(evs)
-		if len(evs) < limit {
-			return
+		if q.Until != nil && oldest > q.Until.Unix() {
+			return // the relay ignores until, so paging gets nowhere
 		}
 		// Next page: strictly older. Events sharing the oldest second
 		// beyond a page are rare enough to accept missing.

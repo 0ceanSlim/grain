@@ -561,7 +561,7 @@ user_sync:
   push: false # Also send outbox relays the user's events they lack
   kinds: [] # Only these kinds. Empty means every kind.
   since_days: 0 # Only the last N days. 0 means all history.
-  max_events_per_user: 100000 # Cap on what one sync compares per user
+  max_events_per_user: 500000 # Cap on what one sync compares per user
   interval_hours: 6 # How often each user is synced again
 ```
 

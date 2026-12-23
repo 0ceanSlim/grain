@@ -66,11 +66,15 @@ func containsStr(xs []string, x string) bool {
 
 // fakeRelay is one remote relay: a store and a negentropy responder.
 type fakeRelay struct {
-	mu        sync.Mutex
-	evs       map[string]nostr.Event
-	noNIP77   bool
-	published []string
-	opened    []nostr.Filter
+	fetches     int
+	dropFetches map[int]bool // which Fetch calls get nothing back
+	maxPage     int
+	ignoreUntil bool
+	mu          sync.Mutex
+	evs         map[string]nostr.Event
+	noNIP77     bool
+	published   []string
+	opened      []nostr.Filter
 	// rateLimitEvery refuses every nth publish as rate limited.
 	rateLimitEvery int
 	publishes      int
@@ -120,6 +124,13 @@ func (r *fakeRemote) Fetch(_ context.Context, relay string, f nostr.Filter) []*n
 	fr := r.relays[relay]
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
+	fr.fetches++
+	if fr.dropFetches[fr.fetches] {
+		return nil // timed out
+	}
+	if fr.ignoreUntil {
+		f.Until = nil
+	}
 	var out []*nostr.Event
 	for _, e := range fr.evs {
 		if matches(f, e) {
@@ -130,6 +141,9 @@ func (r *fakeRemote) Fetch(_ context.Context, relay string, f nostr.Filter) []*n
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	if f.Limit != nil && len(out) > *f.Limit {
 		out = out[:*f.Limit]
+	}
+	if fr.maxPage > 0 && len(out) > fr.maxPage {
+		out = out[:fr.maxPage]
 	}
 	return out
 }
@@ -240,6 +254,34 @@ func TestSyncPullsMissing(t *testing.T) {
 	}
 }
 
+// A request that times out must not leave a hole in someone's history.
+func TestSyncRetriesLostBatches(t *testing.T) {
+	fetchRetryWait = 0
+	r, l := setup(3000)
+	r.relays["wss://a"].dropFetches = map[int]bool{2: true, 3: true, 6: true}
+	s := newSyncer(cfgType.UserSyncConfig{}, r, l)
+	st := s.syncUser(context.Background(), pk, []string{"wss://a"}, time.Time{})
+	if st.stored != 1000 || st.missed != 0 {
+		t.Fatalf("stored %d missed %d, want 1000 and 0", st.stored, st.missed)
+	}
+}
+
+// A relay that lists events it won't serve is given up on.
+func TestSyncGivesUpOnUnservedEvents(t *testing.T) {
+	fetchRetryWait = 0
+	r, l := setup(300)
+	fr := r.relays["wss://a"]
+	fr.dropFetches = map[int]bool{}
+	for i := 1; i <= 20; i++ {
+		fr.dropFetches[i] = true
+	}
+	s := newSyncer(cfgType.UserSyncConfig{}, r, l)
+	st := s.syncUser(context.Background(), pk, []string{"wss://a"}, time.Time{})
+	if st.stored != 0 || st.missed != 100 || fr.fetches != 2 {
+		t.Fatalf("stored %d missed %d fetches %d, want 0, 100 and 2", st.stored, st.missed, fr.fetches)
+	}
+}
+
 func TestSyncPush(t *testing.T) {
 	pushGap, pushBackoff = 0, time.Millisecond
 	r, l := setup(300)
@@ -263,6 +305,27 @@ func TestSyncFallbackPages(t *testing.T) {
 	st := <-done
 	if st.stored != 1000 {
 		t.Fatalf("fallback stored %d, want 1000", st.stored)
+	}
+}
+
+// A relay may cap a REQ below the page size asked for.
+func TestSyncFallbackShortPages(t *testing.T) {
+	r, l := setup(3000)
+	r.relays["wss://a"].maxPage = 100
+	s := newSyncer(cfgType.UserSyncConfig{}, r, l)
+	if st := s.syncFallbackOnly(context.Background()); st.stored != 1000 {
+		t.Fatalf("fallback stored %d, want 1000", st.stored)
+	}
+}
+
+func TestSyncFallbackStopsWhenUntilIgnored(t *testing.T) {
+	r, l := setup(300)
+	fr := r.relays["wss://a"]
+	fr.maxPage, fr.ignoreUntil = 50, true
+	s := newSyncer(cfgType.UserSyncConfig{}, r, l)
+	s.syncFallbackOnly(context.Background())
+	if fr.fetches != 2 {
+		t.Fatalf("asked %d times, want 2", fr.fetches)
 	}
 }
 

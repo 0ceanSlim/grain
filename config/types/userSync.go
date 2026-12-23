@@ -24,7 +24,8 @@ type UserSyncConfig struct {
 	Kinds []int `yaml:"kinds" json:"kinds"`
 	// SinceDays limits the sync to the last N days. 0 means all history.
 	SinceDays int `yaml:"since_days" json:"since_days"`
-	// MaxEventsPerUser caps what one sync compares per user.
+	// MaxEventsPerUser caps what one sync compares per user. A user with
+	// more events than this can't be compared, only paged for new ones.
 	MaxEventsPerUser int `yaml:"max_events_per_user" json:"max_events_per_user"`
 	// IntervalHours is how often each user is synced again.
 	IntervalHours int `yaml:"interval_hours" json:"interval_hours"`
@@ -32,6 +33,6 @@ type UserSyncConfig struct {
 
 // Defaults for zero values.
 const (
-	DefaultUserSyncMaxEvents     = 100000
+	DefaultUserSyncMaxEvents     = 500000
 	DefaultUserSyncIntervalHours = 6
 )
