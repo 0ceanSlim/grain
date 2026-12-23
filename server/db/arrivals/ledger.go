@@ -21,14 +21,21 @@ import (
 	"sync"
 )
 
+// entry is one arrival. Ids are kept as bytes, not hex: a user sync can
+// record a million of them in a day.
+type entry struct {
+	id [32]byte
+	t  int64
+}
+
 // Ledger maps event ids to the unix time they arrived. Safe for concurrent
 // use.
 type Ledger struct {
 	path string
 
 	mu      sync.Mutex
-	at      map[string]int64
-	pending []string // lines recorded since the last write
+	at      map[[32]byte]int64
+	pending []entry // recorded since the last write
 
 	fileMu sync.Mutex // serializes Flush's append against Prune's rewrite
 }
@@ -36,7 +43,7 @@ type Ledger struct {
 // Open loads the ledger at path. A missing file is an empty ledger;
 // malformed lines are skipped.
 func Open(path string) (*Ledger, error) {
-	l := &Ledger{path: path, at: make(map[string]int64)}
+	l := &Ledger{path: path, at: make(map[[32]byte]int64)}
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return l, nil
@@ -55,22 +62,31 @@ func Open(path string) (*Ledger, error) {
 	return l, sc.Err()
 }
 
-// Record notes that id arrived at t. The first arrival wins.
+// Record notes that id arrived at t. The first arrival wins. An id that
+// isn't 64 hex characters is ignored.
 func (l *Ledger) Record(id string, t int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, ok := l.at[id]; ok {
+	k, ok := parseID(id)
+	if !ok {
 		return
 	}
-	l.at[id] = t
-	l.pending = append(l.pending, formatLine(id, t))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.at[k]; ok {
+		return
+	}
+	l.at[k] = t
+	l.pending = append(l.pending, entry{k, t})
 }
 
 // ArrivedAt returns when id arrived, if its arrival was recorded.
 func (l *Ledger) ArrivedAt(id string) (int64, bool) {
+	k, ok := parseID(id)
+	if !ok {
+		return 0, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	t, ok := l.at[id]
+	t, ok := l.at[k]
 	return t, ok
 }
 
@@ -88,17 +104,17 @@ func (l *Ledger) Flush() error {
 	defer l.fileMu.Unlock()
 
 	l.mu.Lock()
-	lines := l.pending
+	add := l.pending
 	l.pending = nil
 	l.mu.Unlock()
-	if len(lines) == 0 {
+	if len(add) == 0 {
 		return nil
 	}
 
-	err := appendLines(l.path, lines)
+	err := writeEntries(l.path, os.O_APPEND, add)
 	if err != nil {
 		l.mu.Lock()
-		l.pending = append(lines, l.pending...)
+		l.pending = append(add, l.pending...)
 		l.mu.Unlock()
 	}
 	return err
@@ -127,13 +143,13 @@ func (l *Ledger) Prune(cutoff int64) (int, error) {
 	// pending; restore that on failure so a later Flush still writes it.
 	taken := l.pending
 	l.pending = nil
-	lines := make([]string, 0, len(l.at))
+	keep := make([]entry, 0, len(l.at))
 	for id, t := range l.at {
-		lines = append(lines, formatLine(id, t))
+		keep = append(keep, entry{id, t})
 	}
 	l.mu.Unlock()
 
-	if err := rewrite(l.path, lines); err != nil {
+	if err := rewrite(l.path, keep); err != nil {
 		l.mu.Lock()
 		l.pending = append(taken, l.pending...)
 		l.mu.Unlock()
@@ -142,40 +158,55 @@ func (l *Ledger) Prune(cutoff int64) (int, error) {
 	return n, nil
 }
 
-func formatLine(id string, t int64) string {
-	return id + " " + strconv.FormatInt(t, 10) + "\n"
+func parseID(s string) (id [32]byte, ok bool) {
+	if len(s) != 64 {
+		return id, false
+	}
+	_, err := hex.Decode(id[:], []byte(s))
+	return id, err == nil
 }
 
-func parseLine(s string) (string, int64, bool) {
-	id, ts, ok := strings.Cut(strings.TrimSpace(s), " ")
-	if !ok || len(id) != 64 {
-		return "", 0, false
+func parseLine(s string) ([32]byte, int64, bool) {
+	hexID, ts, ok := strings.Cut(strings.TrimSpace(s), " ")
+	if !ok {
+		return [32]byte{}, 0, false
 	}
-	if _, err := hex.DecodeString(id); err != nil {
-		return "", 0, false
+	id, ok := parseID(hexID)
+	if !ok {
+		return id, 0, false
 	}
 	t, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil {
-		return "", 0, false
-	}
-	return id, t, true
+	return id, t, err == nil
 }
 
-func appendLines(path string, lines []string) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+// writeEntries writes one line per entry to path, opened with mode.
+func writeEntries(path string, mode int, entries []entry) error {
+	f, err := os.OpenFile(path, mode|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(strings.Join(lines, "")); err != nil {
+	w := bufio.NewWriter(f)
+	var line []byte
+	for _, e := range entries {
+		line = hex.AppendEncode(line[:0], e.id[:])
+		line = append(line, ' ')
+		line = strconv.AppendInt(line, e.t, 10)
+		line = append(line, '\n')
+		if _, err := w.Write(line); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := w.Flush(); err != nil {
 		f.Close()
 		return err
 	}
 	return f.Close()
 }
 
-func rewrite(path string, lines []string) error {
+func rewrite(path string, entries []entry) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "")), 0o644); err != nil {
+	if err := writeEntries(tmp, os.O_TRUNC, entries); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
