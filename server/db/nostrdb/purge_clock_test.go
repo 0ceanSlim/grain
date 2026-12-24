@@ -2,6 +2,7 @@ package nostrdb
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -156,4 +157,39 @@ func TestPurge_CountsEachEventOnce(t *testing.T) {
 	}
 	waitForCount(0)
 	waitForIngest(t, db, kept.ID, true)
+}
+
+// While the whitelist is incomplete a purge can't tell members from
+// strangers, so it must not run.
+func TestSchedulePurge_SkipsIncompleteWhitelist(t *testing.T) {
+	db := openTempDB(t)
+	priv, member := newTestKey(t)
+	old := signEvent(t, priv, member, 1, "member", nil, time.Now().Unix()-5*3600)
+	if err := db.StoreEvent(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	waitForIngest(t, db, old.ID, true)
+
+	// run does the purge at startup and returns once the schedule has ended.
+	run := func(exclude bool, whitelist func() ([]string, error)) {
+		cfg := &cfgType.ServerConfig{EventPurge: *purgeCfg(cfgType.RetentionClockCreatedAt)}
+		cfg.EventPurge.ExcludeWhitelisted = exclude
+		cfg.EventPurge.PurgeIntervalMinutes = 60
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		db.ScheduleEventPurging(ctx, cfg, whitelist)
+	}
+	incomplete := func() ([]string, error) { return nil, errors.New("no member list yet") }
+
+	run(true, incomplete)
+	time.Sleep(200 * time.Millisecond)
+	waitForIngest(t, db, old.ID, true)
+
+	run(true, func() ([]string, error) { return []string{member}, nil })
+	time.Sleep(200 * time.Millisecond)
+	waitForIngest(t, db, old.ID, true)
+
+	// Without exclude_whitelisted the whitelist doesn't matter.
+	run(false, incomplete)
+	waitForIngest(t, db, old.ID, false)
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,9 @@ type PubkeyCache struct {
 	whitelistNpubPubkeys   map[string]bool            // Converted npub pubkeys
 	whitelistDomainPubkeys map[string]map[string]bool // domain -> pubkeys map
 	whitelistedPubkeys     map[string]bool            // Combined all sources (for fast lookup - backward compatibility)
+
+	whitelistLoaded   bool     // a refresh has succeeded at least once
+	unresolvedDomains []string // whitelisted domains whose members were never loaded
 
 	// Blacklist data
 	blacklistedPubkeys map[string]bool
@@ -45,6 +49,9 @@ var globalPubkeyCache = &PubkeyCache{
 	blacklistedPubkeys:     make(map[string]bool),
 	groupedMutelist:        make(map[string][]string),
 }
+
+// fetchDomainPubkeys is a var so tests can stand in for the network.
+var fetchDomainPubkeys = utils.FetchDomainPubkeys
 
 // GetPubkeyCache returns the global cache instance
 func GetPubkeyCache() *PubkeyCache {
@@ -101,6 +108,9 @@ func InitializePubkeyCache(ctx context.Context) {
 
 // RefreshWhitelist rebuilds the whitelist cache with source tracking
 // Always caches all sources regardless of enabled state for sync/purge operations
+//
+// A domain that can't be reached keeps the members it had. Dropping them would
+// lock them out and let the next purge delete their history over an outage.
 func (pc *PubkeyCache) RefreshWhitelist() error {
 	start := time.Now()
 
@@ -141,13 +151,26 @@ func (pc *PubkeyCache) RefreshWhitelist() error {
 
 	// Always fetch domain pubkeys (regardless of enabled state)
 	totalDomainCount := 0
+	var unresolved []string
 	if len(whitelistCfg.DomainWhitelist.Domains) > 0 {
 		for _, domain := range whitelistCfg.DomainWhitelist.Domains {
-			domainPubkeys, err := utils.FetchPubkeysFromDomains([]string{domain})
+			domainPubkeys, err := fetchDomainPubkeys(domain)
 			if err != nil {
-				log.Config().Error("Failed to fetch domain pubkeys", "domain", domain, "error", err)
-				// Initialize empty map for failed domain
-				newDomainPubkeys[domain] = make(map[string]bool)
+				pc.mu.RLock()
+				last, known := pc.whitelistDomainPubkeys[domain]
+				pc.mu.RUnlock()
+				if !known {
+					log.Config().Error("Failed to fetch domain pubkeys", "domain", domain, "error", err)
+					unresolved = append(unresolved, domain)
+					continue
+				}
+				log.Config().Warn("Failed to fetch domain pubkeys; keeping the last list",
+					"domain", domain, "pubkey_count", len(last), "error", err)
+				newDomainPubkeys[domain] = last
+				for pubkey := range last {
+					newAllPubkeys[pubkey] = true
+					totalDomainCount++
+				}
 				continue
 			}
 
@@ -171,6 +194,8 @@ func (pc *PubkeyCache) RefreshWhitelist() error {
 	pc.whitelistNpubPubkeys = newNpubPubkeys
 	pc.whitelistDomainPubkeys = newDomainPubkeys
 	pc.whitelistedPubkeys = newAllPubkeys // Backward compatibility
+	pc.whitelistLoaded = true
+	pc.unresolvedDomains = unresolved
 	pc.lastWhitelistRefresh = time.Now()
 	pc.mu.Unlock()
 
@@ -199,6 +224,21 @@ func (pc *PubkeyCache) GetWhitelistedPubkeys() []string {
 		result = append(result, pubkey)
 	}
 	return result
+}
+
+// WhitelistComplete returns nil when every whitelist source has been loaded.
+// Until then GetWhitelistedPubkeys may be missing people, so nothing should
+// be deleted for being absent from it.
+func (pc *PubkeyCache) WhitelistComplete() error {
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	if !pc.whitelistLoaded {
+		return fmt.Errorf("the whitelist has not been loaded")
+	}
+	if len(pc.unresolvedDomains) > 0 {
+		return fmt.Errorf("no member list yet for %s", strings.Join(pc.unresolvedDomains, ", "))
+	}
+	return nil
 }
 
 // GetDirectWhitelistedPubkeys returns only direct config pubkeys (excluding domain pubkeys)

@@ -590,7 +590,7 @@ event_purge:
     deprecated: true # Purge deprecated kinds
   purge_by_kind_enabled: false # Enable kind-specific purging
   kinds_to_purge: [1, 2, 1000] # Specific kinds to purge
-  exclude_whitelisted: true # Never purge whitelisted users
+  exclude_whitelisted: true # Never purge whitelisted users, domain members included
   retention_clock: received # Count age from receipt ("received") or created_at
   late_arrival_minutes: 10 # How late an event must arrive to be aged from receipt
 ```

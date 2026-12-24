@@ -498,9 +498,12 @@ func startBackgroundServices(ctx context.Context, cfg *cfgType.ServerConfig, dbA
 		// Start event purging service
 		db := nostrdb.GetDB()
 		if db != nil {
-			go db.ScheduleEventPurging(ctx, cfg, func() []string {
+			go db.ScheduleEventPurging(ctx, cfg, func() ([]string, error) {
 				pubkeyCache := config.GetPubkeyCache()
-				return pubkeyCache.GetWhitelistedPubkeys()
+				if err := pubkeyCache.WhitelistComplete(); err != nil {
+					return nil, err
+				}
+				return pubkeyCache.GetWhitelistedPubkeys(), nil
 			})
 
 			// NIP-40: rebuild the in-memory expiration heap from

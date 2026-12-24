@@ -202,7 +202,7 @@ func (db *NDB) BootstrapExpirations() error {
 			copy(id32[:], idBytes)
 
 			if ts <= now {
-				if err := db.DeleteNoteByID(id32); err != nil {
+				if err := db.deleteWhenRoom(id32); err != nil {
 					logger.Warn("Failed to delete already-expired event during bootstrap",
 						"event_id", evt.ID, "error", err)
 					continue
@@ -249,7 +249,7 @@ func (db *NDB) RunExpirationSweeper(ctx context.Context) {
 	for {
 		due := db.expiration.popDue(time.Now().Unix())
 		for _, item := range due {
-			if err := db.DeleteNoteByID(item.id); err != nil {
+			if err := db.deleteWhenRoom(item.id); err != nil {
 				logger.Warn("Failed to delete expired event",
 					"event_id", hex.EncodeToString(item.id[:]),
 					"error", err)

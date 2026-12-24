@@ -74,7 +74,7 @@ func FetchPubkeysFromDomains(domains []string) ([]string, error) {
 
 	// Process each domain
 	for _, domain := range domains {
-		domainPubkeys, err := fetchDomainPubkeys(domain)
+		domainPubkeys, err := FetchDomainPubkeys(domain)
 		if err != nil {
 			log.Util().Warn("Failed to fetch pubkeys from domain",
 				"domain", domain,
@@ -103,15 +103,17 @@ func FetchPubkeysFromDomains(domains []string) ([]string, error) {
 // FetchDomainNames returns the parsed names map from a single
 // domain's .well-known/nostr.json. Exported for the admin
 // dashboard's domain-preview endpoint — the cache refresher uses
-// fetchDomainPubkeys instead (which throws away the names).
+// FetchDomainPubkeys instead (which throws away the names).
 func FetchDomainNames(domain string) (map[string]string, error) {
 	pubkeys, names, err := fetchDomainBoth(domain)
 	_ = pubkeys
 	return names, err
 }
 
-// fetchDomainPubkeys fetches pubkeys from a single domain's .well-known/nostr.json
-func fetchDomainPubkeys(domain string) ([]string, error) {
+// FetchDomainPubkeys fetches pubkeys from a single domain's
+// .well-known/nostr.json. A file with no usable names map is an error, so a
+// caller can tell a broken file from a domain that lists nobody.
+func FetchDomainPubkeys(domain string) ([]string, error) {
 	pubkeys, _, err := fetchDomainBoth(domain)
 	return pubkeys, err
 }
@@ -155,6 +157,10 @@ func fetchDomainBoth(domain string) ([]string, map[string]string, error) {
 		return nil, nil, fmt.Errorf("failed to parse JSON (size: %d bytes): %w", len(body), err)
 	}
 
+	if nostrData.Names == nil {
+		return nil, nil, fmt.Errorf("nostr.json has no names")
+	}
+
 	// Keep only well-formed pubkeys: the names map is served to the
 	// dashboard and the pubkeys feed the whitelist.
 	var pubkeys []string
@@ -172,9 +178,10 @@ func fetchDomainBoth(domain string) ([]string, map[string]string, error) {
 	}
 
 	if len(pubkeys) == 0 {
-		log.Util().Warn("No valid pubkeys found in domain",
-			"domain", domain,
-			"names_count", len(nostrData.Names))
+		if n := len(nostrData.Names); n > 0 {
+			return nil, nil, fmt.Errorf("none of the %d names has a valid pubkey", n)
+		}
+		log.Util().Warn("Domain lists no pubkeys", "domain", domain)
 	}
 
 	return pubkeys, names, nil

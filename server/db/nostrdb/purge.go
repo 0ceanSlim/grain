@@ -30,16 +30,16 @@ const (
 	// maxEventKind is the largest kind NIP-01 allows.
 	maxEventKind = 65535
 	// purgeQueueWait and purgeQueueTries bound the wait for the writer to
-	// catch up, 5s in all.
+	// catch up, 30s in all.
 	purgeQueueWait  = 10 * time.Millisecond
-	purgeQueueTries = 500
+	purgeQueueTries = 3000
 )
 
 var errWriterQueueFull = errors.New("writer queue full")
 
-// requestPurge queues one delete, waiting for room when the writer's queue is
-// full instead of leaving the event for the next run.
-func (db *NDB) requestPurge(id [32]byte) error {
+// deleteWhenRoom queues one delete, waiting for room when the writer's queue is
+// full instead of giving up on the event. For background work only.
+func (db *NDB) deleteWhenRoom(id [32]byte) error {
 	for try := 0; ; try++ {
 		err := db.DeleteNoteByID(id)
 		if !errors.Is(err, errWriterQueueFull) || try == purgeQueueTries {
@@ -243,7 +243,7 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 			}
 			var id32 [32]byte
 			copy(id32[:], idBytes)
-			if err := db.requestPurge(id32); err != nil {
+			if err := db.deleteWhenRoom(id32); err != nil {
 				// The writer is stuck or the database closed: stop here.
 				log.DBPurge().Warn("Purge delete refused", "kind", kind, "error", err)
 				return deleted, failed + 1, len(keptLate)
@@ -278,7 +278,11 @@ func (db *NDB) purgeKind(kind int, cutoff int64, whitelistSet map[string]bool, e
 // ScheduleEventPurging runs periodic event purging at the configured interval.
 // It returns when ctx is cancelled so the loop doesn't outlive the server
 // instance (and its now-closed DB handle) on a config-reload restart (#93).
-func (db *NDB) ScheduleEventPurging(ctx context.Context, cfg *cfgType.ServerConfig, getWhitelistedPubkeys func() []string) {
+//
+// getWhitelistedPubkeys returns an error while the whitelist is incomplete.
+// With exclude_whitelisted on, a purge then would delete the history of
+// whoever is missing from it, so that run is skipped.
+func (db *NDB) ScheduleEventPurging(ctx context.Context, cfg *cfgType.ServerConfig, getWhitelistedPubkeys func() ([]string, error)) {
 	if !cfg.EventPurge.Enabled {
 		log.DBPurge().Info("Event purging is disabled in configuration")
 		return
@@ -296,10 +300,19 @@ func (db *NDB) ScheduleEventPurging(ctx context.Context, cfg *cfgType.ServerConf
 	ticker := time.NewTicker(purgeInterval)
 	defer ticker.Stop()
 
+	purge := func() int {
+		whitelisted, err := getWhitelistedPubkeys()
+		if err != nil && cfg.EventPurge.ExcludeWhitelisted {
+			log.DBPurge().Warn("Skipping purge until the whitelist is complete", "reason", err)
+			return 0
+		}
+		return db.PurgeOldEvents(&cfg.EventPurge, whitelisted)
+	}
+
 	// Run initial purge if not disabled
 	if !cfg.EventPurge.DisableAtStartup {
 		log.DBPurge().Info("Running initial purge at startup")
-		db.PurgeOldEvents(&cfg.EventPurge, getWhitelistedPubkeys())
+		purge()
 	}
 
 	for {
@@ -309,7 +322,7 @@ func (db *NDB) ScheduleEventPurging(ctx context.Context, cfg *cfgType.ServerConf
 			return
 		case <-ticker.C:
 			log.DBPurge().Info("Running scheduled purge")
-			purged := db.PurgeOldEvents(&cfg.EventPurge, getWhitelistedPubkeys())
+			purged := purge()
 			log.DBPurge().Info("Scheduled purging completed", "purged", purged)
 		}
 	}
